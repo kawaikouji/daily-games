@@ -83,9 +83,7 @@ async function exportGoogleDocText(token, fileId) {
 }
 
 async function generateHtmlWithGemini(specText, folderName, dateStr) {
-  const model = 'gemini-3.8-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
+  const models = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
   const prompt = `You are an expert HTML5 Canvas casual game developer.
 Based on the following Japanese game specification document (${folderName}), build a complete, polished, super fun standalone single-file HTML5/Canvas game.
 
@@ -99,25 +97,41 @@ Requirements:
 --- SPECIFICATION DOCUMENT ---
 ${specText}`;
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': GEMINI_API_KEY,
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 16384 },
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(`Gemini API failed: ${JSON.stringify(data)}`);
-  let html = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  html = html.replace(/^```html\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
-  if (!html.includes('<html') || !html.includes('</html>')) {
-    throw new Error('Generated output does not look like a valid HTML document');
+  let lastError = null;
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      console.log(`Trying ${model} (attempt ${attempt}/3)...`);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.4, maxOutputTokens: 16384 },
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        let html = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        html = html.replace(/^```html\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+        if (html.includes('<html') && html.includes('</html>')) {
+          return html;
+        }
+        lastError = new Error(`Invalid HTML output from ${model}`);
+        break;
+      }
+      lastError = new Error(`Gemini API failed (${model}): ${JSON.stringify(data)}`);
+      if (res.status === 503 || res.status === 429) {
+        await new Promise((r) => setTimeout(r, 5000 * attempt));
+        continue;
+      }
+      break;
+    }
   }
-  return html;
+  throw lastError || new Error('All Gemini models failed');
 }
 
 function updatePortalIndex() {
