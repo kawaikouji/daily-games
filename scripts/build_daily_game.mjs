@@ -83,7 +83,7 @@ async function exportGoogleDocText(token, fileId) {
 }
 
 async function generateHtmlWithGemini(specText, folderName, dateStr) {
-  const model = 'gemini-2.5-flash';
+  const model = 'gemini-3.8-flash';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   const prompt = `You are an expert HTML5 Canvas casual game developer.
