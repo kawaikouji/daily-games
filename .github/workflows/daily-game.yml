@@ -1,0 +1,48 @@
+name: Daily Game Auto Generator
+
+on:
+  schedule:
+    # 毎日 日本時間 9:30 (UTC 0:30) に自動実行
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: '対象日付 (YYYYMMDD形式、空欄の場合は今日の日付 JST)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-daily-game:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Generate today's HTML5 game from Google Drive spec
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DRIVE_ROOT_FOLDER_ID: '1FoB9FbHBS3EwDqnUnOhxyAxlGvLK2wLK'
+          TARGET_DATE: ${{ github.event.inputs.target_date }}
+        run: node scripts/build_daily_game.mjs
+
+      - name: Commit and push generated game
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add games/ index.html
+          if git diff --staged --quiet; then
+            echo "No new changes to commit."
+          else
+            git commit -m "feat: auto-generate daily game $(TZ=Asia/Tokyo date +%Y%m%d)"
+            git push
+          fi
+
