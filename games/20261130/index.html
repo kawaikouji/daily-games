@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ぴょんぴょん絵本パレード！</title>
+    <style>
+        body { margin: 0; background: #333; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: 'Arial', sans-serif; }
+        #gameCanvas { background: #caf0f8; width: 360px; height: 640px; cursor: pointer; display: block; box-shadow: 0 0 20px rgba(0,0,0,0.5); }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas" width="360" height="640"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+// Game State
+let state = 'START'; // START, PLAYING, FEVER, GAMEOVER
+let score = 0, coins = 0, height = 0, maxAltitude = 1000;
+let fever = 0, isGliding = false, canDoubleJump = true;
+let bunny = { x: 180, y: 400, vx: 0, vy: 0, w: 40, h: 40, grounded: false };
+let platforms = [{x: 150, y: 550, type: 'normal'}];
+let items = [];
+let particles = [];
+
+function playSound(type) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    if(type === 'jump') { osc.frequency.setValueAtTime(440, audioCtx.currentTime); osc.frequency.exponentialRampToValueAtTime(880, audioCtx.currentTime + 0.1); gain.gain.setValueAtTime(0.1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2); }
+    else { osc.frequency.setValueAtTime(880, audioCtx.currentTime); osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.1); gain.gain.setValueAtTime(0.1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1); }
+    osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+}
+
+function update() {
+    if (state !== 'PLAYING' && state !== 'FEVER') return;
+
+    // Physics
+    bunny.vy += 0.4;
+    if (isGliding && bunny.vy > 0) bunny.vy = 1.5;
+    bunny.y += bunny.vy;
+    bunny.x += bunny.vx;
+    if (bunny.x < 0) bunny.x = 360; if (bunny.x > 360) bunny.x = 0;
+
+    // Collisions
+    platforms.forEach(p => {
+        if (bunny.vy > 0 && bunny.y + 40 > p.y && bunny.y + 40 < p.y + 20 && bunny.x + 30 > p.x && bunny.x < p.x + 60) {
+            bunny.vy = p.type === 'mushroom' ? -15 : -10;
+            bunny.grounded = true;
+            canDoubleJump = true;
+            if(p.type === 'mushroom') playSound('jump');
+        }
+    });
+
+    // Camera
+    if (bunny.y < 300) {
+        let diff = 300 - bunny.y;
+        bunny.y += diff;
+        height += Math.floor(diff/10);
+        platforms.forEach(p => p.y += diff);
+        if (platforms[0].y > 640) platforms.shift();
+        while (platforms.length < 6) platforms.push({x: Math.random()*300, y: platforms[platforms.length-1].y - 120, type: Math.random() > 0.8 ? 'mushroom' : 'normal'});
+    }
+
+    if (bunny.y > 640) state = 'GAMEOVER';
+}
+
+function draw() {
+    ctx.clearRect(0, 0, 360, 640);
+    // Sky
+    ctx.fillStyle = '#caf0f8'; ctx.fillRect(0,0,360,640);
+    
+    // Platforms
+    platforms.forEach(p => {
+        ctx.fillStyle = p.type === 'mushroom' ? '#ff006e' : '#fff8eb';
+        ctx.fillRect(p.x, p.y, 60, 20);
+    });
+
+    // Bunny
+    ctx.fillStyle = '#e63946';
+    ctx.fillRect(bunny.x, bunny.y, 40, 40);
+
+    // UI
+    ctx.fillStyle = '#333';
+    ctx.fillText(`Height: ${height}m`, 10, 20);
+    ctx.fillStyle = '#ffb703';
+    ctx.fillRect(330, 120, 20, 200 - (fever * 2));
+    
+    if (state === 'START') { ctx.fillStyle = 'black'; ctx.fillText("TAP TO START", 140, 320); }
+    if (state === 'GAMEOVER') { ctx.fillStyle = 'red'; ctx.fillText("GAME OVER", 140, 320); }
+}
+
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+    if (state === 'START') state = 'PLAYING';
+    if (state === 'GAMEOVER') { state = 'START'; height = 0; bunny.y = 400; }
+    if (canDoubleJump) { bunny.vy = -12; canDoubleJump = false; playSound('jump'); }
+    isGliding = true;
+});
+
+canvas.addEventListener('pointerup', () => isGliding = false);
+canvas.addEventListener('pointermove', (e) => {
+    bunny.vx = (e.clientX - canvas.getBoundingClientRect().left - bunny.x) * 0.1;
+});
+
+loop();
+</script>
+</body>
+</html>
