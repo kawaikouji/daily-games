@@ -83,7 +83,7 @@ async function exportGoogleDocText(token, fileId) {
 }
 
 async function generateHtmlWithGemini(specText, folderName, dateStr) {
-  const models = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
   const prompt = `You are an expert HTML5 Canvas casual game developer.
 Based on the following Japanese game specification document (${folderName}), build a complete, polished, super fun standalone single-file HTML5/Canvas game.
 
@@ -99,9 +99,10 @@ ${specText}`;
 
   let lastError = null;
   for (const model of models) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      console.log(`Trying ${model} (attempt ${attempt}/3)...`);
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      console.log(`Trying ${model} (attempt ${attempt}/2)...`);
+      try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -113,23 +114,56 @@ ${specText}`;
           generationConfig: { temperature: 0.4, maxOutputTokens: 16384 },
         }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        let html = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!res.ok) {
+          const errText = await res.text();
+          lastError = new Error(`Gemini API failed (${model} ${res.status}): ${errText}`);
+          console.warn(lastError.message);
+          if (res.status === 503 || res.status === 429) {
+            await new Promise((r) => setTimeout(r, 5000 * attempt));
+            continue;
+          }
+          break;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let html = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const jsonStr = trimmed.slice(5).trim();
+            if (!jsonStr || jsonStr === '[DONE]') continue;
+            try {
+              const chunk = JSON.parse(jsonStr);
+              const parts = chunk.candidates?.[0]?.content?.parts || [];
+              for (const part of parts) {
+                if (part.text) html += part.text;
+              }
+            } catch (_) {}
+          }
+        }
+
         html = html.replace(/^```html\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
         if (html.includes('<html') && html.includes('</html>')) {
+          console.log(`Successfully generated HTML with ${model} (${html.length} chars)`);
           return html;
         }
-        lastError = new Error(`Invalid HTML output from ${model}`);
+        lastError = new Error(`Invalid HTML output from ${model} (length: ${html.length})`);
+        console.warn(lastError.message);
         break;
-      }
-      lastError = new Error(`Gemini API failed (${model}): ${JSON.stringify(data)}`);
-      if (res.status === 503 || res.status === 429) {
+      } catch (err) {
+        lastError = err;
+        console.warn(`Fetch error on ${model} attempt ${attempt}: ${err.message}`);
         await new Promise((r) => setTimeout(r, 5000 * attempt));
-        continue;
       }
-      break;
-    }
   }
   throw lastError || new Error('All Gemini models failed');
 }
