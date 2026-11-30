@@ -164,6 +164,7 @@ ${specText}`;
         console.warn(`Fetch error on ${model} attempt ${attempt}: ${err.message}`);
         await new Promise((r) => setTimeout(r, 5000 * attempt));
       }
+    }
   }
   throw lastError || new Error('All Gemini models failed');
 }
