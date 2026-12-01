@@ -1,14 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const SERVICE_ACCOUNT_JSON = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
 const ROOT_FOLDER_ID = process.env.DRIVE_ROOT_FOLDER_ID || '1FoB9FbHBS3EwDqnUnOhxyAxlGvLK2wLK';
-
 if (!GEMINI_API_KEY) throw new Error('Missing GEMINI_API_KEY secret');
 if (!SERVICE_ACCOUNT_JSON) throw new Error('Missing GOOGLE_SERVICE_ACCOUNT_JSON secret');
-
 function getTodayJST() {
   if (process.env.TARGET_DATE && /^\d{8}$/.test(process.env.TARGET_DATE)) {
     return process.env.TARGET_DATE;
@@ -17,7 +14,6 @@ function getTodayJST() {
   const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
   return jst.toISOString().slice(0, 10).replace(/-/g, '');
 }
-
 function base64Url(input) {
   return Buffer.from(input)
     .toString('base64')
@@ -25,7 +21,6 @@ function base64Url(input) {
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
 }
-
 async function getGoogleAccessToken(sa) {
   const iat = Math.floor(Date.now() / 1000);
   const exp = iat + 3600;
@@ -46,7 +41,6 @@ async function getGoogleAccessToken(sa) {
     .replace(/=/g, '')
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
-
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -59,7 +53,6 @@ async function getGoogleAccessToken(sa) {
   if (!res.ok) throw new Error(`Auth failed: ${JSON.stringify(data)}`);
   return data.access_token;
 }
-
 async function driveQuery(token, q) {
   const url = new URL('https://www.googleapis.com/drive/v3/files');
   url.searchParams.set('q', q);
@@ -72,7 +65,6 @@ async function driveQuery(token, q) {
   if (!res.ok) throw new Error(`Drive query failed: ${JSON.stringify(data)}`);
   return data.files || [];
 }
-
 async function exportGoogleDocText(token, fileId) {
   const url = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`;
   const res = await fetch(url, {
@@ -82,20 +74,169 @@ async function exportGoogleDocText(token, fileId) {
   return await res.text();
 }
 
-async function generateHtmlWithGemini(specText, folderName, dateStr) {
-  const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
-  const prompt = `You are an expert HTML5 Canvas casual game developer.
-Based on the following Japanese game specification document (${folderName}), build a complete, polished, super fun standalone single-file HTML5/Canvas game.
+async function downloadDriveFileBase64(token, fileId) {
+  const url = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Image download failed: ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  return buf.toString('base64');
+}
 
-Requirements:
-- Output ONLY raw HTML starting with <!DOCTYPE html> and ending with </html> (no markdown fences, no explanations).
-- Must be a standalone single-file HTML containing all CSS and JavaScript (no external images, fonts, or libraries).
-- Designed for 9:16 mobile portrait (360x640 logical canvas, cleanly scaled & centered with touch-action: none).
-- Implement all core mechanics, visual theme, 3 game improvements, FEVER mode, boosters, procedural Web Audio API sound effects, and localStorage high score saving described in the spec.
-- Ensure 60FPS smooth gameplay, responsive one-handed touch/pointer controls, clear Japanese/English UI labels, Start screen, and Retry flow.
+async function planVisualAssets(specText, folderName, imageInfo) {
+  const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+  const prompt = `Analyze this Japanese mobile game specification (${folderName}) and the attached reference mockup image.
+Design 4 essential visual assets to generate with an image generation AI so the HTML5 game matches the mockup image closely:
+1. "hero.png" (aspectRatio: "1:1"): The main player character from the mockup, facing right or front-3/4, cute/polished game sprite style, isolated in the center on a pure solid flat #FF00FF magenta background (or #00FF00 green if the character is pink/magenta), NO floor shadow, NO text.
+2. "enemy.png" (aspectRatio: "1:1"): The main obstacle/enemy from the mockup, isolated in the center on a pure solid flat #FF00FF magenta background (or #00FF00 green if pink/magenta), NO floor shadow, NO text.
+3. "item.png" (aspectRatio: "1:1"): The main collectible coin/star/gem from the mockup, isolated in the center on a pure solid flat #FF00FF magenta background, NO floor shadow, NO text.
+4. "bg.png" (aspectRatio: "9:16"): The clean mobile portrait game background scenery matching the mockup's sky, clouds, hills, and atmosphere, WITHOUT any characters, UI buttons, text, or HUD.
+
+Return ONLY valid JSON:
+{
+  "assets": [
+    { "id": "hero", "filename": "hero.png", "aspectRatio": "1:1", "transparent": true, "prompt": "..." },
+    { "id": "enemy", "filename": "enemy.png", "aspectRatio": "1:1", "transparent": true, "prompt": "..." },
+    { "id": "item", "filename": "item.png", "aspectRatio": "1:1", "transparent": true, "prompt": "..." },
+    { "id": "bg", "filename": "bg.png", "aspectRatio": "9:16", "transparent": false, "prompt": "..." }
+  ]
+}
+
+--- SPECIFICATION ---
+${specText.slice(0, 4000)}`;
+
+  const parts = [{ text: prompt }];
+  if (imageInfo?.base64) {
+    parts.push({ inlineData: { mimeType: imageInfo.mimeType || 'image/jpeg', data: imageInfo.base64 } });
+  }
+
+  for (const model of models) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+        }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed.assets) && parsed.assets.length) {
+        return parsed.assets;
+      }
+    } catch (e) {
+      console.warn(`Asset planning failed on ${model}: ${e.message}`);
+    }
+  }
+  return [];
+}
+
+async function generateImageAsset(asset, referenceImageInfo, outPath) {
+  const models = [
+    'gemini-nano-banana-2.1',
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image',
+    'gemini-2.5-flash-image',
+  ];
+  const parts = [
+    {
+      text: `Using the attached reference game screenshot for exact art style, color palette, and character design consistency: ${asset.prompt}`,
+    },
+  ];
+  if (referenceImageInfo?.base64) {
+    parts.push({
+      inlineData: {
+        mimeType: referenceImageInfo.mimeType || 'image/jpeg',
+        data: referenceImageInfo.base64,
+      },
+    });
+  }
+
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        console.log(`Generating ${asset.filename} with ${model} (attempt ${attempt}/2)...`);
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: {
+              responseModalities: ['IMAGE'],
+              imageConfig: { aspectRatio: asset.aspectRatio || '1:1' },
+            },
+          }),
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          console.warn(`Image gen failed (${model} ${res.status}): ${errText}`);
+          if (res.status === 503 || res.status === 429) {
+            await new Promise((r) => setTimeout(r, 4000 * attempt));
+            continue;
+          }
+          break;
+        }
+        const data = await res.json();
+        const outParts = data.candidates?.[0]?.content?.parts || [];
+        const imgPart = outParts.find((p) => p.inlineData?.data);
+        if (imgPart) {
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, Buffer.from(imgPart.inlineData.data, 'base64'));
+          console.log(`Saved asset: ${outPath}`);
+          return true;
+        }
+      } catch (err) {
+        console.warn(`Image gen error (${model}): ${err.message}`);
+      }
+    }
+  }
+  return false;
+}
+
+async function generateHtmlWithGemini(specText, folderName, imageInfo, generatedAssets) {
+  const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+    })
+  const assetListText = generatedAssets.length
+    ? `AVAILABLE AI-GENERATED IMAGE ASSETS IN ./assets/ (USE THESE IN THE GAME!):
+${generatedAssets.map((a) => `- "./assets/${a.filename}" (${a.id}, transparent_chroma_key: ${a.transparent})`).join('\n')}
+
+CRITICAL SPRITE LOADING & CHROMA-KEY TRANSPARENCY HELPER:
+- Load "./assets/bg.png" (if listed) and draw it as the scrolling/layered background with cover scaling.
+- For sprite assets (hero.png, enemy.png, item.png) where transparent_chroma_key is true, they were generated on a solid flat background color. You MUST write a clean JS helper `loadTransparentSprite(src)` that draws the image onto an offscreen canvas, samples the corner pixel (0,0) as the background color, and runs a fast edge flood-fill (BFS from all 4 outer borders) setting connected background-colored pixels (color distance < 65, with soft alpha feathering between 45 and 75) to alpha = 0 so interior white eyes/highlights stay 100% intact!
+- Always keep a Canvas 2D fallback drawing if an image hasn't finished loading yet.`
+    : `No external image files were generated; use rich layered Canvas 2D vector illustration.`;
+
+  const prompt = `You are a top-tier HTML5 Canvas mobile casual game developer and UI/UX artist.
+Based on the attached REFERENCE MOCKUP SCREENSHOT IMAGE, the AI-generated game assets, and the Japanese game specification document (${folderName}), build a complete, polished, visually stunning HTML5/Canvas game.
+
+${assetListText}
+
+CRITICAL VISUAL & QUALITY REQUIREMENTS:
+1. **Faithfully Reproduce the Attached Mockup Image**:
+   - Match its exact color palette, HUD layout, ribbon banners, star badges, coin counters, rainbow FEVER gauge, and bottom 3 booster buttons!
+   - Render the AI-generated character, enemy, collectible, and background images seamlessly into the Canvas 2D scene with smooth bobbing/squash-and-stretch animation, drop shadows, sparkles, and bold outlined pop-up typography (strokeText + fillText).
+2. **Architecture & Controls**:
+   - Output ONLY raw HTML starting with <!DOCTYPE html> and ending with </html> (no markdown fences, no explanations).
+   - Fixed 9:16 mobile portrait logical resolution (360x640), cleanly scaled with devicePixelRatio for razor-sharp rendering on mobile & desktop, centered with touch-action: none.
+   - Implement ALL core mechanics, the 3 game improvements, working FEVER mode, working 3 bottom booster buttons, procedural Web Audio API sound effects, Start screen, and Retry/Next Stage flow with localStorage high score.
 
 --- SPECIFICATION DOCUMENT ---
 ${specText}`;
+
+  const parts = [{ text: prompt }];
+  if (imageInfo && imageInfo.base64) {
+    parts.push({
+      inlineData: {
+        mimeType: imageInfo.mimeType || 'image/jpeg',
+        data: imageInfo.base64,
+      },
+    });
+  }
 
   let lastError = null;
   for (const model of models) {
@@ -103,17 +244,17 @@ ${specText}`;
     for (let attempt = 1; attempt <= 2; attempt++) {
       console.log(`Trying ${model} (attempt ${attempt}/2)...`);
       try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': GEMINI_API_KEY,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.4, maxOutputTokens: 16384 },
-        }),
-      });
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': GEMINI_API_KEY,
+          },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: { temperature: 0.4, maxOutputTokens: 32768 },
+          }),
+        });
         if (!res.ok) {
           const errText = await res.text();
           lastError = new Error(`Gemini API failed (${model} ${res.status}): ${errText}`);
@@ -143,8 +284,8 @@ ${specText}`;
             if (!jsonStr || jsonStr === '[DONE]') continue;
             try {
               const chunk = JSON.parse(jsonStr);
-              const parts = chunk.candidates?.[0]?.content?.parts || [];
-              for (const part of parts) {
+              const chunkParts = chunk.candidates?.[0]?.content?.parts || [];
+              for (const part of chunkParts) {
                 if (part.text) html += part.text;
               }
             } catch (_) {}
@@ -221,11 +362,12 @@ function updatePortalIndex() {
 }
 
 async function main() {
+  const manualTarget = process.env.TARGET_DATE && /^\d{8}$/.test(process.env.TARGET_DATE);
   const targetDate = getTodayJST();
   const outDir = path.join(process.cwd(), 'games', targetDate);
   const outFile = path.join(outDir, 'index.html');
 
-  if (fs.existsSync(outFile)) {
+  if (fs.existsSync(outFile) && !manualTarget) {
     console.log(`Game for ${targetDate} already exists. Skipping.`);
     updatePortalIndex();
     return;
@@ -255,10 +397,30 @@ async function main() {
     return;
   }
 
-  const specText = await exportGoogleDocText(token, docs[0].id);
-  console.log(`Exported spec doc (${specText.length} chars). Generating HTML5 game...`);
+  const images = await driveQuery(
+    token,
+    `'${targetFolder.id}' in parents and mimeType contains 'image/' and trashed = false`
+  );
+  let imageInfo = null;
+  if (images.length) {
+    console.log(`Found mockup image: ${images[0].name} (${images[0].mimeType})`);
+    const base64 = await downloadDriveFileBase64(token, images[0].id);
+    imageInfo = { mimeType: images[0].mimeType, base64 };
+  }
 
-  const gameHtml = await generateHtmlWithGemini(specText, targetFolder.name, targetDate);
+  const specText = await exportGoogleDocText(token, docs[0].id);
+  console.log(`Exported spec doc (${specText.length} chars). Planning visual assets...`);
+
+  const plannedAssets = await planVisualAssets(specText, targetFolder.name, imageInfo);
+  const generatedAssets = [];
+  for (const asset of plannedAssets) {
+    const assetPath = path.join(outDir, 'assets', asset.filename);
+    const ok = await generateImageAsset(asset, imageInfo, assetPath);
+    if (ok) generatedAssets.push(asset);
+  }
+  console.log(`Generated ${generatedAssets.length} image assets. Generating HTML5 game...`);
+
+  const gameHtml = await generateHtmlWithGemini(specText, targetFolder.name, imageInfo, generatedAssets);
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(outFile, gameHtml, 'utf8');
   console.log(`Saved ${outFile}`);
@@ -271,4 +433,3 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
-
