@@ -1,117 +1,1303 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>ぴょんぴょん絵本パレード！</title>
-    <style>
-        body { margin: 0; background: #333; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: 'Arial', sans-serif; }
-        #gameCanvas { background: #caf0f8; width: 360px; height: 640px; cursor: pointer; display: block; box-shadow: 0 0 20px rgba(0,0,0,0.5); }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ぴょんぴょん絵本パレード！おとぎの国ラン</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #11152b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 450px;
+      max-height: 800px;
+      aspect-ratio: 9 / 16;
+      box-shadow: 0 0 30px rgba(0,0,0,0.5);
+      background: #caf0f8;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+  </style>
 </head>
 <body>
-<canvas id="gameCanvas" width="360" height="640"></canvas>
+
+<div id="game-container">
+  <canvas id="gameCanvas"></canvas>
+</div>
+
 <script>
+/**
+ * ぴょんぴょん絵本パレード！おとぎの国ラン
+ * Pyon-Pyon Picture Book Parade! - Mobile Casual HTML5 Platformer
+ */
+
+// --- Audio Controller (Web Audio API) ---
+class AudioController {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playTone(freq, type = 'sine', duration = 0.1, gainVal = 0.15, freqEnd = null) {
+    if (this.muted || !this.ctx) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+      if (freqEnd) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(10, freqEnd), this.ctx.currentTime + duration);
+      }
+      gain.gain.setValueAtTime(gainVal, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      osc.stop(this.ctx.currentTime + duration);
+    } catch (e) {}
+  }
+  jump() { this.playTone(320, 'sine', 0.15, 0.2, 580); }
+  doubleJump() { this.playTone(520, 'triangle', 0.18, 0.25, 880); }
+  mushroom() { this.playTone(220, 'sine', 0.3, 0.3, 750); }
+  coin() {
+    this.playTone(988, 'sine', 0.08, 0.15);
+    setTimeout(() => this.playTone(1318, 'sine', 0.12, 0.15), 60);
+  }
+  stomp() { this.playTone(400, 'square', 0.15, 0.2, 150); }
+  booster() { this.playTone(300, 'sawtooth', 0.4, 0.2, 900); }
+  fever() {
+    [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => {
+      setTimeout(() => this.playTone(f, 'triangle', 0.2, 0.2), i * 70);
+    });
+  }
+  win() {
+    [523.25, 659.25, 783.99, 1046.50, 1318.51].forEach((f, i) => {
+      setTimeout(() => this.playTone(f, 'sine', 0.3, 0.25), i * 100);
+    });
+  }
+}
+
+const audio = new AudioController();
+
+// --- Main Setup & Resolution ---
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
-const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const LOGICAL_WIDTH = 360;
+const LOGICAL_HEIGHT = 640;
+let scale = 1;
 
-// Game State
-let state = 'START'; // START, PLAYING, FEVER, GAMEOVER
-let score = 0, coins = 0, height = 0, maxAltitude = 1000;
-let fever = 0, isGliding = false, canDoubleJump = true;
-let bunny = { x: 180, y: 400, vx: 0, vy: 0, w: 40, h: 40, grounded: false };
-let platforms = [{x: 150, y: 550, type: 'normal'}];
-let items = [];
-let particles = [];
+function resizeCanvas() {
+  const container = document.getElementById('gameContainer') || document.body;
+  const rect = container.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = LOGICAL_WIDTH * dpr;
+  canvas.height = LOGICAL_HEIGHT * dpr;
+  scale = dpr;
+  ctx.imageSmoothingEnabled = true;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
 
-function playSound(type) {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    if(type === 'jump') { osc.frequency.setValueAtTime(440, audioCtx.currentTime); osc.frequency.exponentialRampToValueAtTime(880, audioCtx.currentTime + 0.1); gain.gain.setValueAtTime(0.1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2); }
-    else { osc.frequency.setValueAtTime(880, audioCtx.currentTime); osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.1); gain.gain.setValueAtTime(0.1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1); }
-    osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+// Local Storage for High Score & Coins
+let savedData = JSON.parse(localStorage.getItem('pyon_storybook_data') || '{"coins":120500,"maxHeight":850,"stage":30}');
+function saveData() {
+  localStorage.setItem('pyon_storybook_data', JSON.stringify(savedData));
 }
 
-function update() {
-    if (state !== 'PLAYING' && state !== 'FEVER') return;
+// --- Game Variables ---
+let gameState = 'START'; // START, PLAYING, STAGE_CLEAR, GAME_OVER
+let stageLevel = savedData.stage || 30;
+let coinCount = savedData.coins || 120500;
+let stageTargetHeight = 1000;
+let currentHeight = 0;
+let cameraY = 0;
+let feverGauge = 35; // 0..100
+let isFeverActive = false;
+let feverTimer = 0;
+let comboCount = 0;
+let comboTimer = 0;
 
-    // Physics
-    bunny.vy += 0.4;
-    if (isGliding && bunny.vy > 0) bunny.vy = 1.5;
-    bunny.y += bunny.vy;
-    bunny.x += bunny.vx;
-    if (bunny.x < 0) bunny.x = 360; if (bunny.x > 360) bunny.x = 0;
+// Booster States
+let boosterRocketCount = 1;
+let boosterGlideTimer = 0;
+let boosterMagnetTimer = 0;
 
-    // Collisions
-    platforms.forEach(p => {
-        if (bunny.vy > 0 && bunny.y + 40 > p.y && bunny.y + 40 < p.y + 20 && bunny.x + 30 > p.x && bunny.x < p.x + 60) {
-            bunny.vy = p.type === 'mushroom' ? -15 : -10;
-            bunny.grounded = true;
-            canDoubleJump = true;
-            if(p.type === 'mushroom') playSound('jump');
-        }
+// Floating Messages & Particles
+let floatingTexts = [];
+let particles = [];
+let sparkTrails = [];
+
+// Pointer & Controls
+let pointerX = LOGICAL_WIDTH / 2;
+let isPointerDown = false;
+let pointerDownTime = 0;
+let lastTapTime = 0;
+
+// Hero Bunny
+const bunny = {
+  x: LOGICAL_WIDTH / 2,
+  y: 450,
+  vx: 0,
+  vy: 0,
+  radius: 18,
+  facingLeft: false,
+  canDoubleJump: true,
+  isGliding: false,
+  rotation: 0,
+  stompAnim: 0
+};
+
+// Parade Followers
+const followers = [
+  { name: 'duck', x: LOGICAL_WIDTH / 2 - 25, y: 460, history: [] },
+  { name: 'squirrel', x: LOGICAL_WIDTH / 2 - 45, y: 470, history: [] }
+];
+
+// Entities lists
+let platforms = [];
+let collectibles = [];
+let hazards = [];
+
+// Decorative Background clouds
+const bgClouds = Array.from({ length: 8 }, () => ({
+  x: Math.random() * LOGICAL_WIDTH,
+  y: Math.random() * LOGICAL_HEIGHT * 2,
+  size: 30 + Math.random() * 40,
+  speed: 0.2 + Math.random() * 0.3
+}));
+
+// --- Helper Functions ---
+function addFloatingText(text, x, y, color = '#ff006e', fontSize = 16) {
+  floatingTexts.push({ text, x, y, color, fontSize, alpha: 1, vy: -1.5, life: 60 });
+}
+
+function addParticles(x, y, count = 8, colors = ['#ff758f', '#ffb703', '#4cc9f0', '#ffffff']) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      radius: 3 + Math.random() * 4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      alpha: 1,
+      life: 30 + Math.random() * 20
     });
+  }
+}
 
-    // Camera
-    if (bunny.y < 300) {
-        let diff = 300 - bunny.y;
-        bunny.y += diff;
-        height += Math.floor(diff/10);
-        platforms.forEach(p => p.y += diff);
-        if (platforms[0].y > 640) platforms.shift();
-        while (platforms.length < 6) platforms.push({x: Math.random()*300, y: platforms[platforms.length-1].y - 120, type: Math.random() > 0.8 ? 'mushroom' : 'normal'});
+// --- World & Level Generation ---
+function initLevel() {
+  currentHeight = 0;
+  cameraY = 0;
+  feverGauge = 20;
+  isFeverActive = false;
+  feverTimer = 0;
+  comboCount = 0;
+  boosterGlideTimer = 0;
+  boosterMagnetTimer = 0;
+  
+  bunny.x = LOGICAL_WIDTH / 2;
+  bunny.y = 450;
+  bunny.vx = 0;
+  bunny.vy = -7;
+  bunny.canDoubleJump = true;
+  
+  followers[0].history = [];
+  followers[1].history = [];
+
+  platforms = [];
+  collectibles = [];
+  hazards = [];
+  floatingTexts = [];
+  particles = [];
+  sparkTrails = [];
+
+  // Ground base platform at bottom
+  platforms.push({ x: LOGICAL_WIDTH / 2, y: 520, w: 260, type: 'cloud', bounceFactor: 1 });
+
+  // Generate initial column of platforms up to 12000px height (~1200m)
+  let currentY = 440;
+  while (currentY > -12000) {
+    currentY -= 65 + Math.random() * 35;
+    const px = 40 + Math.random() * (LOGICAL_WIDTH - 80);
+    const rand = Math.random();
+    let type = 'cloud';
+    let w = 70 + Math.random() * 30;
+    let moveSpeed = 0;
+
+    if (rand < 0.25) {
+      type = 'mushroom'; // Bouncy trampoline
+      w = 60;
+    } else if (rand < 0.50) {
+      type = 'crayon'; // Moving bridge
+      w = 80;
+      moveSpeed = (Math.random() < 0.5 ? 1 : -1) * (1 + Math.random() * 1.5);
+    } else if (rand < 0.70) {
+      type = 'leaf'; // Falling origami leaf
+      w = 65;
     }
 
-    if (bunny.y > 640) state = 'GAMEOVER';
-}
-
-function draw() {
-    ctx.clearRect(0, 0, 360, 640);
-    // Sky
-    ctx.fillStyle = '#caf0f8'; ctx.fillRect(0,0,360,640);
-    
-    // Platforms
-    platforms.forEach(p => {
-        ctx.fillStyle = p.type === 'mushroom' ? '#ff006e' : '#fff8eb';
-        ctx.fillRect(p.x, p.y, 60, 20);
+    platforms.push({
+      x: px,
+      y: currentY,
+      w: w,
+      type: type,
+      moveSpeed: moveSpeed,
+      broken: false,
+      color: type === 'crayon' ? (Math.random() < 0.5 ? '#ff758f' : '#4cc9f0') : null
     });
 
-    // Bunny
-    ctx.fillStyle = '#e63946';
-    ctx.fillRect(bunny.x, bunny.y, 40, 40);
+    // Collectibles placement
+    if (Math.random() < 0.6) {
+      const isPaintDrop = Math.random() < 0.4;
+      collectibles.push({
+        x: px + (Math.random() * 40 - 20),
+        y: currentY - 30 - Math.random() * 30,
+        type: isPaintDrop ? 'paint' : 'star',
+        value: isPaintDrop ? 200 : 100,
+        color: isPaintDrop ? ['#ff006e','#ffb703','#3a86ff','#80b918'][Math.floor(Math.random()*4)] : '#ffb703',
+        animPhase: Math.random() * Math.PI * 2
+      });
+    }
 
-    // UI
-    ctx.fillStyle = '#333';
-    ctx.fillText(`Height: ${height}m`, 10, 20);
+    // Hazards (Ink Ghosts or Crows)
+    if (Math.random() < 0.15 && currentY < -300) {
+      hazards.push({
+        x: px,
+        y: currentY - 25,
+        type: Math.random() < 0.5 ? 'ink' : 'crow',
+        vx: Math.random() < 0.5 ? 1 : -1,
+        alive: true,
+        anim: 0
+      });
+    }
+  }
+}
+
+// --- Game Logic Updates ---
+function update() {
+  if (gameState !== 'PLAYING' && gameState !== 'START') return;
+
+  // Background Cloud parallax floating
+  bgClouds.forEach(c => {
+    c.y += c.speed;
+    if (c.y > cameraY + LOGICAL_HEIGHT + 100) {
+      c.y = cameraY - 100;
+      c.x = Math.random() * LOGICAL_WIDTH;
+    }
+  });
+
+  if (gameState === 'START') return;
+
+  // Timers & Booster Status
+  if (boosterGlideTimer > 0) boosterGlideTimer--;
+  if (boosterMagnetTimer > 0) boosterMagnetTimer--;
+
+  // FEVER Rocket Mode
+  if (isFeverActive) {
+    feverTimer--;
+    bunny.vy = -9; // Speed rocket ascent
+    bunny.canDoubleJump = true;
+    feverGauge = (feverTimer / 360) * 100;
+
+    // Rainbow spark trail
+    sparkTrails.push({
+      x: bunny.x + (Math.random() * 12 - 6),
+      y: bunny.y + 20,
+      color: `hsl(${Math.random() * 360}, 100%, 60%)`,
+      radius: 4 + Math.random() * 4,
+      life: 20
+    });
+
+    if (feverTimer <= 0) {
+      isFeverActive = false;
+      feverGauge = 0;
+    }
+  } else if (feverGauge >= 100) {
+    // Trigger FEVER
+    isFeverActive = true;
+    feverTimer = 360; // 6 seconds at 60fps
+    audio.fever();
+    addFloatingText("STORY FEVER! RUSH!", LOGICAL_WIDTH / 2, bunny.y - 40, "#ff006e", 22);
+  }
+
+  // Pointer Movement (Horizontal Steering)
+  const targetX = pointerX;
+  bunny.vx = (targetX - bunny.x) * 0.15;
+  bunny.x += bunny.vx;
+
+  if (bunny.vx < -0.5) bunny.facingLeft = true;
+  if (bunny.vx > 0.5) bunny.facingLeft = false;
+
+  // Screen wrap-around horizontally
+  if (bunny.x < -15) bunny.x = LOGICAL_WIDTH + 15;
+  if (bunny.x > LOGICAL_WIDTH + 15) bunny.x = -15;
+
+  // Gravity & Parachute Hold Glide
+  let gravity = 0.38;
+  bunny.isGliding = false;
+
+  if (!isFeverActive) {
+    if (isPointerDown && bunny.vy > 0) {
+      // Hold to glide parachute active
+      gravity = 0.12;
+      bunny.isGliding = true;
+      if (bunny.vy > 1.8) bunny.vy = 1.8;
+    } else if (boosterGlideTimer > 0 && bunny.vy > 0) {
+      gravity = 0.15;
+      bunny.isGliding = true;
+      if (bunny.vy > 2.0) bunny.vy = 2.0;
+    }
+    bunny.vy += gravity;
+  }
+
+  bunny.y += bunny.vy;
+
+  // Camera Smooth Tracking
+  const targetCamY = bunny.y - LOGICAL_HEIGHT * 0.45;
+  if (targetCamY < cameraY) {
+    cameraY += (targetCamY - cameraY) * 0.1;
+  }
+  
+  // Height calculation (in meters)
+  const altitude = Math.floor(-cameraY / 10);
+  if (altitude > currentHeight) {
+    currentHeight = altitude;
+  }
+
+  // Check Victory Condition
+  if (currentHeight >= stageTargetHeight && gameState === 'PLAYING') {
+    gameState = 'STAGE_CLEAR';
+    savedData.stage += 1;
+    savedData.coins = coinCount;
+    if (currentHeight > savedData.maxHeight) savedData.maxHeight = currentHeight;
+    saveData();
+    audio.win();
+    return;
+  }
+
+  // Followers Breadcrumb trail
+  followers[0].history.unshift({ x: bunny.x, y: bunny.y });
+  followers[1].history.unshift({ x: bunny.x, y: bunny.y });
+
+  if (followers[0].history.length > 12) {
+    const p1 = followers[0].history[12];
+    followers[0].x += (p1.x - followers[0].x) * 0.3;
+    followers[0].y += (p1.y - followers[0].y) * 0.3;
+  }
+  if (followers[1].history.length > 24) {
+    const p2 = followers[1].history[24];
+    followers[1].x += (p2.x - followers[1].x) * 0.3;
+    followers[1].y += (p2.y - followers[1].y) * 0.3;
+  }
+  if (followers[0].history.length > 40) followers[0].history.pop();
+  if (followers[1].history.length > 40) followers[1].history.pop();
+
+  // Platform Collisions (Only when descending vy > 0)
+  platforms.forEach(p => {
+    // Moving crayon platforms
+    if (p.moveSpeed) {
+      p.x += p.moveSpeed;
+      if (p.x < p.w / 2 + 10 || p.x > LOGICAL_WIDTH - p.w / 2 - 10) {
+        p.moveSpeed *= -1;
+      }
+    }
+
+    if (!p.broken && bunny.vy > 0 &&
+        bunny.x + 12 > p.x - p.w / 2 &&
+        bunny.x - 12 < p.x + p.w / 2 &&
+        bunny.y + bunny.radius >= p.y - 8 &&
+        bunny.y + bunny.radius <= p.y + 14) {
+      
+      // Landed on platform!
+      bunny.canDoubleJump = true;
+      addParticles(bunny.x, p.y, 6, ['#ffffff', '#caf0f8']);
+
+      if (p.type === 'mushroom') {
+        bunny.vy = -14.5; // Super Trampoline bounce
+        audio.mushroom();
+        addFloatingText("+300 BOUNCE!", bunny.x, bunny.y - 25, '#ff006e', 18);
+        feverGauge = Math.min(100, feverGauge + 8);
+      } else {
+        bunny.vy = -10.5; // Normal jump
+        audio.jump();
+      }
+
+      if (p.type === 'leaf') {
+        p.broken = true; // Leaf flutters away after 1 bounce
+      }
+    }
+  });
+
+  // Collectibles collision & Magnet pull
+  collectibles.forEach(c => {
+    if (c.collected) return;
+    c.animPhase += 0.08;
+
+    // Magnet booster or FEVER pull
+    if (boosterMagnetTimer > 0 || isFeverActive) {
+      const dx = bunny.x - c.x;
+      const dy = bunny.y - c.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 220) {
+        c.x += (dx / dist) * 7;
+        c.y += (dy / dist) * 7;
+      }
+    }
+
+    const dist = Math.hypot(bunny.x - c.x, bunny.y - c.y);
+    if (dist < bunny.radius + 16) {
+      c.collected = true;
+      audio.coin();
+      const scoreGain = c.value * (isFeverActive ? 3 : 1);
+      coinCount += scoreGain;
+      feverGauge = Math.min(100, feverGauge + (c.type === 'paint' ? 12 : 5));
+      comboCount++;
+      comboTimer = 120;
+
+      addParticles(c.x, c.y, 10, [c.color, '#ffffff', '#ffb703']);
+      if (comboCount % 5 === 0) {
+        addFloatingText(`COLORFUL STORY!\n+${comboCount * 50} COMBO!`, bunny.x, bunny.y - 35, '#ff006e', 18);
+      } else {
+        addFloatingText(`+${scoreGain}`, c.x, c.y - 10, c.color, 14);
+      }
+    }
+  });
+
+  // Hazard Collisions & Stomping
+  hazards.forEach(h => {
+    if (!h.alive) return;
+    if (h.type === 'crow') {
+      h.x += h.vx * 1.5;
+      if (h.x < 30 || h.x > LOGICAL_WIDTH - 30) h.vx *= -1;
+    }
+
+    const dist = Math.hypot(bunny.x - h.x, bunny.y - h.y);
+    if (dist < bunny.radius + 16) {
+      // If landing on top of hazard
+      if (bunny.vy > 0 && bunny.y < h.y) {
+        h.alive = false;
+        bunny.vy = -11;
+        audio.stomp();
+        addParticles(h.x, h.y, 14, ['#3a86ff', '#ff006e', '#ffffff']);
+        addFloatingText("NICE STAMP! +300", h.x, h.y - 20, '#ff006e', 16);
+        coinCount += 300;
+        feverGauge = Math.min(100, feverGauge + 15);
+      } else if (!isFeverActive) {
+        // Got hit by hazard from side/below -> knockback
+        bunny.vy = 4;
+        audio.stomp();
+        addFloatingText("OUCH!", bunny.x, bunny.y - 20, '#e63946', 16);
+      }
+    }
+  });
+
+  // Combo timer
+  if (comboTimer > 0) {
+    comboTimer--;
+    if (comboTimer <= 0) comboCount = 0;
+  }
+
+  // Floating text animation
+  floatingTexts.forEach(ft => {
+    ft.y += ft.vy;
+    ft.alpha -= 0.016;
+  });
+  floatingTexts = floatingTexts.filter(ft => ft.alpha > 0);
+
+  // Particle updates
+  particles.forEach(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.alpha -= 0.025;
+  });
+  particles = particles.filter(p => p.alpha > 0);
+
+  // Spark trail updates
+  sparkTrails.forEach(st => {
+    st.life--;
+  });
+  sparkTrails = sparkTrails.filter(st => st.life > 0);
+
+  // Fall Game Over Check
+  if (bunny.y > cameraY + LOGICAL_HEIGHT + 80) {
+    gameState = 'GAME_OVER';
+    savedData.coins = coinCount;
+    if (currentHeight > savedData.maxHeight) savedData.maxHeight = currentHeight;
+    saveData();
+  }
+}
+
+// --- Render Loop (Canvas 2D Graphics) ---
+function render() {
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Dynamic Background: Watercolor Sky Gradient based on altitude
+  const altRatio = Math.min(1, currentHeight / stageTargetHeight);
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+  if (isFeverActive) {
+    skyGrad.addColorStop(0, '#ffc6ff');
+    skyGrad.addColorStop(0.5, '#b9fbc0');
+    skyGrad.addColorStop(1, '#9bf6ff');
+  } else {
+    skyGrad.addColorStop(0, `hsl(${200 + altRatio * 40}, 70%, ${88 - altRatio * 15}%)`);
+    skyGrad.addColorStop(1, '#fff8eb');
+  }
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+  // Draw Parallax Background Clouds
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+  bgClouds.forEach(c => {
+    const screenY = c.y - cameraY * 0.3;
+    ctx.beginPath();
+    ctx.arc(c.x, screenY, c.size, 0, Math.PI * 2);
+    ctx.arc(c.x + c.size * 0.5, screenY - c.size * 0.2, c.size * 0.7, 0, Math.PI * 2);
+    ctx.arc(c.x - c.size * 0.5, screenY - c.size * 0.2, c.size * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // World Camera Offset Transform
+  ctx.save();
+  ctx.translate(0, -cameraY);
+
+  // Open Book Graphic at base (altitude 0)
+  if (cameraY > -700) {
+    ctx.fillStyle = '#fefae0';
+    ctx.strokeStyle = '#dda15e';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.rect(20, 510, LOGICAL_WIDTH - 40, 180);
+    ctx.fill();
+    ctx.stroke();
+    // Spine
+    ctx.beginPath();
+    ctx.moveTo(LOGICAL_WIDTH / 2, 510);
+    ctx.lineTo(LOGICAL_WIDTH / 2, 690);
+    ctx.stroke();
+  }
+
+  // Draw Spark Trails (FEVER)
+  sparkTrails.forEach(st => {
+    ctx.fillStyle = st.color;
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, st.radius * (st.life / 20), 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Draw Platforms
+  platforms.forEach(p => {
+    if (p.y < cameraY - 40 || p.y > cameraY + LOGICAL_HEIGHT + 40) return;
+    if (p.broken) return;
+
+    if (p.type === 'cloud') {
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0,0,0,0.1)';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.roundRect(p.x - p.w / 2, p.y - 10, p.w, 20, 10);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    } else if (p.type === 'mushroom') {
+      // Trampoline Stem
+      ctx.fillStyle = '#ffeedd';
+      ctx.fillRect(p.x - 8, p.y - 2, 16, 18);
+      // Rainbow Cap
+      const capGrad = ctx.createLinearGradient(p.x - p.w/2, 0, p.x + p.w/2, 0);
+      capGrad.addColorStop(0, '#ff758f');
+      capGrad.addColorStop(0.3, '#ffb703');
+      capGrad.addColorStop(0.7, '#52b788');
+      capGrad.addColorStop(1, '#4cc9f0');
+      ctx.fillStyle = capGrad;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y + 2, p.w / 2, Math.PI, 0);
+      ctx.fill();
+      // Spots
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(p.x - 12, p.y - 6, 4, 0, Math.PI * 2);
+      ctx.arc(p.x + 12, p.y - 6, 4, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y - 12, 5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'crayon') {
+      // Crayon platform
+      ctx.fillStyle = p.color || '#ff758f';
+      ctx.beginPath();
+      ctx.roundRect(p.x - p.w / 2, p.y - 8, p.w, 16, 6);
+      ctx.fill();
+      // Tip
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.w / 2, p.y - 8);
+      ctx.lineTo(p.x + p.w / 2 + 10, p.y);
+      ctx.lineTo(p.x + p.w / 2, p.y + 8);
+      ctx.fill();
+      // Stripe
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      ctx.fillRect(p.x - p.w / 4, p.y - 8, 8, 16);
+    } else if (p.type === 'leaf') {
+      // Origami Leaf
+      ctx.fillStyle = '#52b788';
+      ctx.beginPath();
+      ctx.moveTo(p.x - p.w / 2, p.y);
+      ctx.quadraticCurveTo(p.x, p.y - 18, p.x + p.w / 2, p.y);
+      ctx.quadraticCurveTo(p.x, p.y + 14, p.x - p.w / 2, p.y);
+      ctx.fill();
+      // Crease lines
+      ctx.strokeStyle = '#2d6a4f';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(p.x - p.w / 2, p.y);
+      ctx.lineTo(p.x + p.w / 2, p.y);
+      ctx.stroke();
+    }
+  });
+
+  // Draw Collectibles
+  collectibles.forEach(c => {
+    if (c.collected) return;
+    if (c.y < cameraY - 40 || c.y > cameraY + LOGICAL_HEIGHT + 40) return;
+
+    const floatY = c.y + Math.sin(c.animPhase) * 4;
+    if (c.type === 'star') {
+      // Gold 5-point Star
+      ctx.fillStyle = '#ffb703';
+      ctx.strokeStyle = '#fb8500';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a1 = (i * 4 * Math.PI) / 5 - Math.PI / 2;
+        const a2 = ((i * 4 + 2) * Math.PI) / 5 - Math.PI / 2;
+        const r1 = 12, r2 = 5;
+        if (i === 0) ctx.moveTo(c.x + Math.cos(a1) * r1, floatY + Math.sin(a1) * r1);
+        else ctx.lineTo(c.x + Math.cos(a1) * r1, floatY + Math.sin(a1) * r1);
+        ctx.lineTo(c.x + Math.cos(a2) * r2, floatY + Math.sin(a2) * r2);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Paint Drop
+      ctx.fillStyle = c.color;
+      ctx.beginPath();
+      ctx.arc(c.x, floatY + 2, 9, 0, Math.PI);
+      ctx.quadraticCurveTo(c.x + 9, floatY - 6, c.x, floatY - 14);
+      ctx.quadraticCurveTo(c.x - 9, floatY - 6, c.x - 9, floatY + 2);
+      ctx.fill();
+      // Highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.beginPath();
+      ctx.arc(c.x - 3, floatY - 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // Draw Hazards (Ink Ghost & Crow)
+  hazards.forEach(h => {
+    if (!h.alive) return;
+    if (h.y < cameraY - 40 || h.y > cameraY + LOGICAL_HEIGHT + 40) return;
+
+    if (h.type === 'ink') {
+      // Black Ink Ghost
+      ctx.fillStyle = '#1d3557';
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, 14, Math.PI, 0);
+      ctx.lineTo(h.x + 14, h.y + 10);
+      ctx.quadraticCurveTo(h.x, h.y + 16, h.x - 14, h.y + 10);
+      ctx.fill();
+      // Cute Angry Eyes
+      ctx.fillStyle = '#ff758f';
+      ctx.beginPath();
+      ctx.arc(h.x - 5, h.y - 2, 3, 0, Math.PI * 2);
+      ctx.arc(h.x + 5, h.y - 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Crow
+      ctx.fillStyle = '#3d405b';
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+      // Beak
+      ctx.fillStyle = '#ffb703';
+      ctx.beginPath();
+      ctx.moveTo(h.x + (h.vx > 0 ? 10 : -10), h.y - 2);
+      ctx.lineTo(h.x + (h.vx > 0 ? 18 : -18), h.y + 2);
+      ctx.lineTo(h.x + (h.vx > 0 ? 10 : -10), h.y + 6);
+      ctx.fill();
+    }
+  });
+
+  // Draw Parade Followers (Duckling & Squirrel)
+  followers.forEach(f => {
+    if (f.name === 'duck') {
+      // Tiny Duckling
+      ctx.fillStyle = '#ffea00';
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      // Beak
+      ctx.fillStyle = '#ff9100';
+      ctx.beginPath();
+      ctx.arc(f.x + 7, f.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Tiny Squirrel
+      ctx.fillStyle = '#d4a373';
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      // Tail
+      ctx.fillStyle = '#bc6c25';
+      ctx.beginPath();
+      ctx.arc(f.x - 10, f.y - 4, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // Draw Hero Bunny ("ぴょん赤ずきん")
+  ctx.save();
+  ctx.translate(bunny.x, bunny.y);
+  if (bunny.facingLeft) ctx.scale(-1, 1);
+
+  // Parachute / Umbrella when gliding
+  if (bunny.isGliding) {
+    const umbGrad = ctx.createLinearGradient(-25, -50, 25, -50);
+    umbGrad.addColorStop(0, '#ff758f');
+    umbGrad.addColorStop(0.5, '#ffb703');
+    umbGrad.addColorStop(1, '#4cc9f0');
+    ctx.fillStyle = umbGrad;
+    ctx.beginPath();
+    ctx.arc(0, -42, 28, Math.PI, 0);
+    ctx.fill();
+    // Handle line
+    ctx.strokeStyle = '#4a4e69';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -42);
+    ctx.lineTo(0, -10);
+    ctx.stroke();
+  }
+
+  // Rocket when FEVER active
+  if (isFeverActive) {
+    ctx.fillStyle = '#ff006e';
+    ctx.beginPath();
+    ctx.roundRect(-12, 10, 24, 26, 6);
+    ctx.fill();
+    // Rocket Flame
     ctx.fillStyle = '#ffb703';
-    ctx.fillRect(330, 120, 20, 200 - (fever * 2));
-    
-    if (state === 'START') { ctx.fillStyle = 'black'; ctx.fillText("TAP TO START", 140, 320); }
-    if (state === 'GAMEOVER') { ctx.fillStyle = 'red'; ctx.fillText("GAME OVER", 140, 320); }
+    ctx.beginPath();
+    ctx.moveTo(-8, 36);
+    ctx.lineTo(0, 48 + Math.random() * 8);
+    ctx.lineTo(8, 36);
+    ctx.fill();
+  }
+
+  // Red Riding Hood Cape
+  ctx.fillStyle = '#e63946';
+  ctx.beginPath();
+  ctx.moveTo(-16, -2);
+  ctx.quadraticCurveTo(0, -10, 16, -2);
+  ctx.lineTo(14, 16);
+  ctx.lineTo(-14, 16);
+  ctx.closePath();
+  ctx.fill();
+
+  // White Bunny Head & Body
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(0, 2, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bunny Ears
+  ctx.beginPath();
+  ctx.ellipse(-6, -18, 5, 12, -0.15, 0, Math.PI * 2);
+  ctx.ellipse(6, -18, 5, 12, 0.15, 0, Math.PI * 2);
+  ctx.fill();
+  // Inner Ear Pink
+  ctx.fillStyle = '#ffb7b2';
+  ctx.beginPath();
+  ctx.ellipse(-6, -18, 2.5, 7, -0.15, 0, Math.PI * 2);
+  ctx.ellipse(6, -18, 2.5, 7, 0.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hood outline top
+  ctx.fillStyle = '#e63946';
+  ctx.beginPath();
+  ctx.arc(0, -4, 15, Math.PI * 0.8, Math.PI * 2.2);
+  ctx.fill();
+
+  // Eyes & Cheeks
+  ctx.fillStyle = '#1d3557';
+  ctx.beginPath();
+  ctx.arc(-5, 0, 2, 0, Math.PI * 2);
+  ctx.arc(5, 0, 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffb7b2';
+  ctx.beginPath();
+  ctx.arc(-8, 4, 3, 0, Math.PI * 2);
+  ctx.arc(8, 4, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny Star Wand
+  ctx.strokeStyle = '#ffb703';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(12, 4);
+  ctx.lineTo(20, -8);
+  ctx.stroke();
+  ctx.fillStyle = '#ffb703';
+  ctx.beginPath();
+  ctx.arc(20, -8, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore(); // End Bunny draw
+
+  // Particles rendering
+  particles.forEach(p => {
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = p.alpha;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1.0;
+  });
+
+  // Floating Pop-up Texts
+  floatingTexts.forEach(ft => {
+    ctx.save();
+    ctx.globalAlpha = ft.alpha;
+    ctx.font = `bold ${ft.fontSize}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = ft.color;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.strokeText(ft.text, ft.x, ft.y);
+    ctx.fillText(ft.text, ft.x, ft.y);
+    ctx.restore();
+  });
+
+  ctx.restore(); // End Camera transform
+
+  // --- HUD & UI Overlay (Fixed Screen Space) ---
+
+  // Top Curved Ribbon Header: "Ehon no Hi 11/30"
+  ctx.fillStyle = '#ff597b';
+  ctx.beginPath();
+  ctx.roundRect(80, 10, 200, 32, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.fillText('Ehon no Hi 11/30', LOGICAL_WIDTH / 2, 31);
+
+  // Top Left: Open Book Chapter Badge ("LEVEL 30")
+  ctx.fillStyle = '#fff8eb';
+  ctx.strokeStyle = '#d4a373';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(10, 35, 95, 60, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = '#6c5ce7';
+  ctx.textAlign = 'left';
+  ctx.fillText('Storybook chapter', 16, 52);
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = '#2d3436';
+  ctx.fillText(`LEVEL ${stageLevel}`, 16, 74);
+
+  // Top Middle: 3 Gold Stars Badge
+  for (let i = 0; i < 3; i++) {
+    const starX = 138 + i * 26;
+    const starY = 52;
+    const isEarned = (currentHeight / stageTargetHeight) >= (i + 1) / 3;
+    ctx.fillStyle = isEarned ? '#ffb703' : '#d8d8d8';
+    ctx.beginPath();
+    ctx.arc(starX, starY, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Top Right: Coin Counter & Height Altitude
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(240, 42, 110, 52, 12);
+  ctx.fill();
+
+  // Coin icon + string
+  ctx.fillStyle = '#ffb703';
+  ctx.beginPath();
+  ctx.arc(255, 56, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillStyle = '#2d3436';
+  ctx.textAlign = 'right';
+  ctx.fillText(coinCount.toLocaleString(), 342, 60);
+
+  // Height altitude text
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = '#6c5ce7';
+  ctx.fillText('Height altitude', 342, 74);
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillStyle = '#ff006e';
+  ctx.fillText(`${currentHeight}m`, 342, 88);
+
+  // Pause button (Top Right corner)
+  ctx.fillStyle = '#ffeaa7';
+  ctx.beginPath();
+  ctx.arc(338, 22, 12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#d63031';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('II', 338, 26);
+
+  // Right Edge Vertical Rainbow STORY FEVER! Bar
+  const barX = 330;
+  const barY = 110;
+  const barW = 18;
+  const barH = 170;
+
+  // FEVER Label top
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillStyle = '#ff006e';
+  ctx.textAlign = 'center';
+  ctx.fillText('STORY', barX + barW / 2, barY - 14);
+  ctx.fillText('FEVER!', barX + barW / 2, barY - 3);
+
+  // Bar Background
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+  ctx.strokeStyle = '#ff758f';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 9);
+  ctx.fill();
+  ctx.stroke();
+
+  // Rainbow Fill
+  const fillH = (feverGauge / 100) * (barH - 4);
+  if (fillH > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(barX + 2, barY + barH - 2 - fillH, barW - 4, fillH, 7);
+    ctx.clip();
+    const rainbowGrad = ctx.createLinearGradient(0, barY + barH, 0, barY);
+    rainbowGrad.addColorStop(0, '#ff006e');
+    rainbowGrad.addColorStop(0.25, '#ffb703');
+    rainbowGrad.addColorStop(0.5, '#80b918');
+    rainbowGrad.addColorStop(0.75, '#4cc9f0');
+    rainbowGrad.addColorStop(1, '#700370');
+    ctx.fillStyle = rainbowGrad;
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.restore();
+  }
+
+  // Colorful Paint Drop decorations on side of bar
+  const dropColors = ['#ff006e', '#ffb703', '#80b918', '#4cc9f0', '#700370'];
+  dropColors.forEach((color, idx) => {
+    const dy = barY + 25 + idx * 30;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(barX - 10, dy, 5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // --- Bottom Control Bar & 3 Booster Buttons ---
+
+  // Bottom Center Guide Capsule: "TAP TO JUMP / HOLD TO GLIDE!"
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.strokeStyle = '#ff758f';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(50, 520, 260, 36, 18);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillStyle = '#2d3436';
+  ctx.textAlign = 'center';
+  ctx.fillText('TAP TO JUMP / HOLD TO GLIDE!', 185, 543);
+
+  // Left Button: Double-jump Wing Icon
+  ctx.fillStyle = bunny.canDoubleJump ? '#ffea00' : '#d8d8d8';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(45, 580, 26, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillStyle = '#ff9100';
+  ctx.fillText('🪶', 45, 582);
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Double-jump', 45, 615);
+
+  // Bottom Right 3 Booster Buttons: Rainbow Rocket, Umbrella Glide, Paint Magnet
+  const boosters = [
+    { name: 'Rainbow\nRocket', icon: '🚀', active: isFeverActive },
+    { name: 'Umbrella\nGlide', icon: '☂️', active: boosterGlideTimer > 0 },
+    { name: 'Paint\nMagnet', icon: '🧲', active: boosterMagnetTimer > 0 }
+  ];
+
+  boosters.forEach((b, idx) => {
+    const bx = 160 + idx * 68;
+    const by = 580;
+
+    ctx.fillStyle = b.active ? '#ff758f' : '#ffea00';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(bx, by, 25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.icon, bx, by + 6);
+
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    const lines = b.name.split('\n');
+    ctx.fillText(lines[0], bx, by + 34);
+    if (lines[1]) ctx.fillText(lines[1], bx, by + 44);
+  });
+
+  // Overlay Screens (START / STAGE CLEAR / GAME OVER)
+  if (gameState === 'START') {
+    ctx.fillStyle = 'rgba(17, 21, 43, 0.45)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.fillStyle = '#fff8eb';
+    ctx.strokeStyle = '#ff758f';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(30, 180, 300, 260, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = '#ff006e';
+    ctx.textAlign = 'center';
+    ctx.fillText('ぴょんぴょん絵本パレード！', LOGICAL_WIDTH / 2, 230);
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillStyle = '#2d3436';
+    ctx.fillText('おとぎの国ラン', LOGICAL_WIDTH / 2, 260);
+
+    ctx.font = '13px sans-serif';
+    ctx.fillStyle = '#6c5ce7';
+    ctx.fillText('親指ドラッグで移動＆タップで2段ジャンプ！', LOGICAL_WIDTH / 2, 310);
+    ctx.fillText('長押しで傘滑空＆絵の具を集めてFEVER！', LOGICAL_WIDTH / 2, 335);
+
+    // TAP TO START Button
+    ctx.fillStyle = '#ff758f';
+    ctx.beginPath();
+    ctx.roundRect(80, 370, 200, 45, 22);
+    ctx.fill();
+
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('TAP TO PLAY!', LOGICAL_WIDTH / 2, 398);
+  } else if (gameState === 'STAGE_CLEAR') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.fillStyle = '#fff8eb';
+    ctx.beginPath();
+    ctx.roundRect(40, 180, 280, 280, 20);
+    ctx.fill();
+
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillStyle = '#ff006e';
+    ctx.textAlign = 'center';
+    ctx.fillText('STAGE CLEAR!', LOGICAL_WIDTH / 2, 230);
+
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#2d3436';
+    ctx.fillText(`Target ${stageTargetHeight}m Reached!`, LOGICAL_WIDTH / 2, 270);
+    ctx.fillText(`Total Coins: ${coinCount.toLocaleString()}`, LOGICAL_WIDTH / 2, 300);
+
+    // Next Stage Button
+    ctx.fillStyle = '#52b788';
+    ctx.beginPath();
+    ctx.roundRect(80, 370, 200, 45, 22);
+    ctx.fill();
+
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('NEXT STAGE', LOGICAL_WIDTH / 2, 398);
+  } else if (gameState === 'GAME_OVER') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.fillStyle = '#fff8eb';
+    ctx.beginPath();
+    ctx.roundRect(40, 180, 280, 280, 20);
+    ctx.fill();
+
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillStyle = '#e63946';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', LOGICAL_WIDTH / 2, 230);
+
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#2d3436';
+    ctx.fillText(`Height Reached: ${currentHeight}m`, LOGICAL_WIDTH / 2, 270);
+    ctx.fillText(`Max Height: ${savedData.maxHeight}m`, LOGICAL_WIDTH / 2, 300);
+
+    // Retry Button
+    ctx.fillStyle = '#ff758f';
+    ctx.beginPath();
+    ctx.roundRect(80, 370, 200, 45, 22);
+    ctx.fill();
+
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('TRY AGAIN', LOGICAL_WIDTH / 2, 398);
+  }
+
+  ctx.restore();
 }
 
+// --- Input Event Listeners ---
+function handlePointerDown(e) {
+  audio.init();
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  
+  const canvasX = (clientX - rect.left) * (LOGICAL_WIDTH / rect.width);
+  const canvasY = (clientY - rect.top) * (LOGICAL_HEIGHT / rect.height);
+
+  pointerX = canvasX;
+  isPointerDown = true;
+
+  if (gameState === 'START') {
+    gameState = 'PLAYING';
+    initLevel();
+    return;
+  }
+  if (gameState === 'STAGE_CLEAR') {
+    gameState = 'PLAYING';
+    initLevel();
+    return;
+  }
+  if (gameState === 'GAME_OVER') {
+    gameState = 'PLAYING';
+    initLevel();
+    return;
+  }
+
+  // Check Booster Button Clicks
+  // Booster 1: Rainbow Rocket
+  if (Math.hypot(canvasX - 160, canvasY - 580) < 30) {
+    if (!isFeverActive) {
+      isFeverActive = true;
+      feverTimer = 360;
+      audio.booster();
+      addFloatingText("BOOSTER ROCKET!", LOGICAL_WIDTH / 2, bunny.y - 40, '#ff006e', 20);
+    }
+    return;
+  }
+  // Booster 2: Umbrella Glide
+  if (Math.hypot(canvasX - 228, canvasY - 580) < 30) {
+    boosterGlideTimer = 720; // 12 seconds
+    audio.booster();
+    addFloatingText("UMBRELLA GLIDE 12s!", LOGICAL_WIDTH / 2, bunny.y - 40, '#4cc9f0', 18);
+    return;
+  }
+  // Booster 3: Paint Magnet
+  if (Math.hypot(canvasX - 296, canvasY - 580) < 30) {
+    boosterMagnetTimer = 720; // 12 seconds
+    audio.booster();
+    addFloatingText("PAINT MAGNET 12s!", LOGICAL_WIDTH / 2, bunny.y - 40, '#ffb703', 18);
+    return;
+  }
+
+  // Mid-Air Double Jump Check
+  const now = Date.now();
+  if (now - lastTapTime < 300 || canvasY < 500) {
+    if (bunny.canDoubleJump && bunny.vy > -4 && !isFeverActive) {
+      bunny.vy = -10.5;
+      bunny.canDoubleJump = false;
+      audio.doubleJump();
+      addParticles(bunny.x, bunny.y, 10, ['#ffea00', '#ffffff']);
+      addFloatingText("DOUBLE JUMP!", bunny.x, bunny.y - 20, '#ffea00', 15);
+    }
+  }
+  lastTapTime = now;
+}
+
+function handlePointerMove(e) {
+  if (!isPointerDown) return;
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  pointerX = (clientX - rect.left) * (LOGICAL_WIDTH / rect.width);
+}
+
+function handlePointerUp() {
+  isPointerDown = false;
+}
+
+canvas.addEventListener('mousedown', handlePointerDown);
+canvas.addEventListener('mousemove', handlePointerMove);
+window.addEventListener('mouseup', handlePointerUp);
+
+canvas.addEventListener('touchstart', (e) => { e.preventDefault(); handlePointerDown(e); }, { passive: false });
+canvas.addEventListener('touchmove', (e) => { e.preventDefault(); handlePointerMove(e); }, { passive: false });
+window.addEventListener('touchend', handlePointerUp);
+
+// --- Main Game Loop ---
 function loop() {
-    update();
-    draw();
-    requestAnimationFrame(loop);
+  update();
+  render();
+  requestAnimationFrame(loop);
 }
 
-canvas.addEventListener('pointerdown', (e) => {
-    if (state === 'START') state = 'PLAYING';
-    if (state === 'GAMEOVER') { state = 'START'; height = 0; bunny.y = 400; }
-    if (canDoubleJump) { bunny.vy = -12; canDoubleJump = false; playSound('jump'); }
-    isGliding = true;
-});
+// Start Main Game Loop
+initLevel();
+requestAnimationFrame(loop);
 
-canvas.addEventListener('pointerup', () => isGliding = false);
-canvas.addEventListener('pointermove', (e) => {
-    bunny.vx = (e.clientX - canvas.getBoundingClientRect().left - bunny.x) * 0.1;
-});
-
-loop();
 </script>
 </body>
 </html>
