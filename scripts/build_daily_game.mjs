@@ -200,7 +200,6 @@ async function generateImageAsset(asset, referenceImageInfo, outPath) {
 
 async function generateHtmlWithGemini(specText, folderName, imageInfo, generatedAssets) {
   const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
-    })
   const assetListText = generatedAssets.length
     ? `AVAILABLE AI-GENERATED IMAGE ASSETS IN ./assets/ (USE THESE IN THE GAME!):
 ${generatedAssets.map((a) => `- "./assets/${a.filename}" (${a.id}, transparent_chroma_key: ${a.transparent})`).join('\n')}
