@@ -206,7 +206,7 @@ ${generatedAssets.map((a) => `- "./assets/${a.filename}" (${a.id}, transparent_c
 
 CRITICAL SPRITE LOADING & CHROMA-KEY TRANSPARENCY HELPER:
 - Load "./assets/bg.png" (if listed) and draw it as the scrolling/layered background with cover scaling.
-- For sprite assets (hero.png, enemy.png, item.png) where transparent_chroma_key is true, they were generated on a solid flat background color. You MUST write a clean JS helper `loadTransparentSprite(src)` that draws the image onto an offscreen canvas, samples the corner pixel (0,0) as the background color, and runs a fast edge flood-fill (BFS from all 4 outer borders) setting connected background-colored pixels (color distance < 65, with soft alpha feathering between 45 and 75) to alpha = 0 so interior white eyes/highlights stay 100% intact!
+- For sprite assets (hero.png, enemy.png, item.png) where transparent_chroma_key is true, they were generated on a solid flat background color. You MUST write a clean JS helper 'loadTransparentSprite(src)' that draws the image onto an offscreen canvas, samples the corner pixel (0,0) as the background color, and runs a fast edge flood-fill (BFS from all 4 outer borders) setting connected background-colored pixels (color distance < 65, with soft alpha feathering between 45 and 75) to alpha = 0 so interior white eyes/highlights stay 100% intact!
 - Always keep a Canvas 2D fallback drawing if an image hasn't finished loading yet.`
     : `No external image files were generated; use rich layered Canvas 2D vector illustration.`;
 
