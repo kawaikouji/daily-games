@@ -1,0 +1,1623 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ぐるっと！青空ルート飛行 - Blue Impulse Acrobatics</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0c192c;
+      font-family: 'Hiragino Kaku Gothic ProN', 'メイリオ', meiryo, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 500px;
+      max-height: 888px;
+      aspect-ratio: 9 / 16;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: #38BDF8;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+  </div>
+
+  <script>
+    // --- CANVAS & SCALING SETUP ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const LOGICAL_W = 360;
+    const LOGICAL_H = 640;
+    let scale = 1;
+    let dpr = 1;
+
+    function resizeCanvas() {
+      dpr = window.devicePixelRatio || 1;
+      const container = document.getElementById('game-container');
+      const rect = container.getBoundingClientRect();
+      
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      
+      scale = rect.width / LOGICAL_W;
+      ctx.imageSmoothingEnabled = true;
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function getCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: (clientX - rect.left) / scale,
+        y: (clientY - rect.top) / scale
+      };
+    }
+
+    // --- AUDIO SYSTEM (Web Audio API Synthesizer) ---
+    class SoundFX {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+      playTone(freq, type, duration, startVol = 0.1, endVol = 0.001) {
+        if (this.muted || !this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+          gain.gain.setValueAtTime(startVol, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(endVol, this.ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + duration);
+        } catch(e){}
+      }
+      playSelect() {
+        this.playTone(523.25, 'sine', 0.08, 0.15); // C5
+      }
+      playConnect(step) {
+        const freqs = [523.25, 587.33, 659.25, 698.46, 783.99, 880.00, 987.77, 1046.50];
+        const f = freqs[Math.min(step, freqs.length - 1)];
+        this.playTone(f, 'sine', 0.1, 0.2);
+      }
+      playCollectRing() {
+        this.playTone(987.77, 'triangle', 0.15, 0.25);
+        setTimeout(() => this.playTone(1318.51, 'triangle', 0.2, 0.2), 60);
+      }
+      playCollectCoin() {
+        this.playTone(1200, 'sine', 0.08, 0.2);
+        setTimeout(() => this.playTone(1600, 'sine', 0.12, 0.15), 50);
+      }
+      playLoop() {
+        [523.25, 659.25, 783.99, 1046.50, 1318.51].forEach((f, i) => {
+          setTimeout(() => this.playTone(f, 'triangle', 0.25, 0.3), i * 40);
+        });
+      }
+      playHit() {
+        this.playTone(150, 'sawtooth', 0.3, 0.4);
+      }
+      playBooster() {
+        if (!this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(1200, this.ctx.currentTime + 0.4);
+          gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.4);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + 0.4);
+        } catch(e){}
+      }
+      playFever() {
+        [659.25, 783.99, 987.77, 1318.51, 1567.98].forEach((f, i) => {
+          setTimeout(() => this.playTone(f, 'square', 0.2, 0.15), i * 50);
+        });
+      }
+    }
+    const sound = new SoundFX();
+
+    // --- GAME CONSTANTS & GRID CONFIG ---
+    const GRID_SIZE = 6;
+    const GRID_OFFSET_X = 30;
+    const GRID_OFFSET_Y = 145;
+    const CELL_SIZE = 50;
+
+    const ITEM_EMPTY = 0;
+    const ITEM_RING = 1;
+    const ITEM_CLOUD = 2;
+    const ITEM_COIN = 3;
+    const ITEM_GOLD_STAR = 4;
+
+    // --- GAME STATE VARIABLES ---
+    let state = 'TITLE'; // TITLE, PLAYING, PAUSED, STAGE_CLEAR, GAME_OVER, SHOP
+    let score = 0;
+    let coins = 850;
+    let stage = 1;
+    let fuelMax = 100;
+    let fuel = 100;
+    let targetRings = 5;
+    let ringsCollected = 0;
+    let feverGauge = 0; // 0 to 100
+    let feverActive = false;
+    let feverTimer = 0;
+
+    let highScore = localStorage.getItem('blue_impulse_highscore') || 12450;
+
+    // Grid & Path state
+    let grid = [];
+    let path = []; // array of {r, c}
+    let isDragging = false;
+    let isLoopCreated = false;
+    let loopStartIndex = -1;
+
+    // Animation state
+    let isPlaneFlying = false;
+    let flightPath = []; // array of {x, y}
+    let flightProgress = 0; // 0 to flightPath.length-1
+    let flightSpeed = 8; // pixels per frame
+    let jetPos = { x: 180, y: 300, angle: 0 };
+    let smokeTrail = [];
+    let particles = [];
+    let popups = [];
+    let squadronJets = [];
+
+    // Boosters state
+    let turboActive = false;
+    let turboTimer = 0;
+    let shieldActive = false;
+    let shieldCount = 0;
+
+    const BOOSTERS = {
+      turbo: { name: 'Turbo Jet', cost: 100, color: '#EF4444' },
+      shield: { name: 'Sun Shield', cost: 80, color: '#F97316' },
+      squadron: { name: 'Squadron Call', cost: 150, color: '#EAB308' }
+    };
+
+    // Background Cloud Objects
+    let bgClouds = [
+      { x: 40, y: 80, speed: 0.2, scale: 0.8 },
+      { x: 220, y: 50, speed: 0.35, scale: 1.1 },
+      { x: 150, y: 110, speed: 0.15, scale: 0.6 }
+    ];
+
+    // --- INITIALIZATION & GRID GENERATION ---
+    function initStage(stg) {
+      stage = stg;
+      targetRings = 4 + stage * 2;
+      ringsCollected = 0;
+      fuelMax = Math.max(60, 100 - (stage - 1) * 5);
+      fuel = fuelMax;
+      path = [];
+      isPlaneFlying = false;
+
+      // Generate 6x6 grid
+      grid = [];
+      const numClouds = Math.min(10, 2 + Math.floor(stage * 1.2));
+      let cloudPlaced = 0;
+
+      for (let r = 0; r < GRID_SIZE; r++) {
+        grid[r] = [];
+        for (let c = 0; c < GRID_SIZE; c++) {
+          grid[r][c] = ITEM_EMPTY;
+        }
+      }
+
+      // Place clouds
+      while (cloudPlaced < numClouds) {
+        let r = Math.floor(Math.random() * GRID_SIZE);
+        let c = Math.floor(Math.random() * GRID_SIZE);
+        if (grid[r][c] === ITEM_EMPTY) {
+          grid[r][c] = ITEM_CLOUD;
+          cloudPlaced++;
+        }
+      }
+
+      // Fill remaining with Rings & Coins
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (grid[r][c] === ITEM_EMPTY) {
+            let rand = Math.random();
+            if (rand < 0.6) grid[r][c] = ITEM_RING;
+            else if (rand < 0.85) grid[r][c] = ITEM_COIN;
+          }
+        }
+      }
+
+      // Default Jet position center grid
+      jetPos = {
+        x: GRID_OFFSET_X + 2.5 * CELL_SIZE,
+        y: GRID_OFFSET_Y + 2.5 * CELL_SIZE,
+        angle: -Math.PI / 2
+      };
+    }
+
+    function resetGame() {
+      score = 0;
+      coins = 850;
+      feverGauge = 0;
+      feverActive = false;
+      feverTimer = 0;
+      turboActive = false;
+      shieldActive = false;
+      shieldCount = 0;
+      initStage(1);
+    }
+
+    // --- GRID HELPER FUNCTIONS ---
+    function getCellFromCoords(x, y) {
+      if (x < GRID_OFFSET_X || x >= GRID_OFFSET_X + GRID_SIZE * CELL_SIZE ||
+          y < GRID_OFFSET_Y || y >= GRID_OFFSET_Y + GRID_SIZE * CELL_SIZE) {
+        return null;
+      }
+      const c = Math.floor((x - GRID_OFFSET_X) / CELL_SIZE);
+      const r = Math.floor((y - GRID_OFFSET_Y) / CELL_SIZE);
+      return { r, c };
+    }
+
+    function getCellCenter(r, c) {
+      return {
+        x: GRID_OFFSET_X + c * CELL_SIZE + CELL_SIZE / 2,
+        y: GRID_OFFSET_Y + r * CELL_SIZE + CELL_SIZE / 2
+      };
+    }
+
+    function isAdjacent(cell1, cell2) {
+      const dr = Math.abs(cell1.r - cell2.r);
+      const dc = Math.abs(cell1.c - cell2.c);
+      return dr <= 1 && dc <= 1 && !(dr === 0 && dc === 0);
+    }
+
+    // --- TOUCH & MOUSE INPUT HANDLING ---
+    function handlePointerDown(e) {
+      sound.init();
+      const pos = getCanvasCoords(e);
+
+      if (state === 'TITLE') {
+        resetGame();
+        state = 'PLAYING';
+        return;
+      }
+
+      if (state === 'STAGE_CLEAR') {
+        initStage(stage + 1);
+        state = 'PLAYING';
+        return;
+      }
+
+      if (state === 'GAME_OVER') {
+        resetGame();
+        state = 'PLAYING';
+        return;
+      }
+
+      if (state === 'PAUSED') {
+        state = 'PLAYING';
+        return;
+      }
+
+      if (state === 'SHOP') {
+        state = 'PLAYING';
+        return;
+      }
+
+      if (state !== 'PLAYING' || isPlaneFlying) return;
+
+      // Check Bottom UI buttons
+      if (pos.y >= 505 && pos.y <= 600) {
+        if (pos.x >= 25 && pos.x <= 115) {
+          useTurboJet();
+          return;
+        }
+        if (pos.x >= 135 && pos.x <= 225) {
+          useSunShield();
+          return;
+        }
+        if (pos.x >= 245 && pos.x <= 335) {
+          useSquadronCall();
+          return;
+        }
+      }
+
+      // Check Pause / Shop buttons
+      if (pos.y >= 605) {
+        if (pos.x <= 60) {
+          state = 'PAUSED';
+          return;
+        }
+        if (pos.x >= 300) {
+          state = 'SHOP';
+          return;
+        }
+      }
+
+      // Check Grid drag start
+      const cell = getCellFromCoords(pos.x, pos.y);
+      if (cell) {
+        isDragging = true;
+        path = [cell];
+        isLoopCreated = false;
+        loopStartIndex = -1;
+        sound.playSelect();
+      }
+    }
+
+    function handlePointerMove(e) {
+      if (!isDragging || state !== 'PLAYING' || isPlaneFlying) return;
+      const pos = getCanvasCoords(e);
+      const cell = getCellFromCoords(pos.x, pos.y);
+
+      if (!cell) return;
+
+      const lastCell = path[path.length - 1];
+
+      // If dragging onto adjacent cell
+      if (isAdjacent(lastCell, cell)) {
+        // Check if backing up
+        if (path.length > 1 && path[path.length - 2].r === cell.r && path[path.length - 2].c === cell.c) {
+          path.pop();
+          checkLoop();
+          sound.playConnect(path.length);
+          return;
+        }
+
+        // Check if cell already in path (Loop creation!)
+        const existingIndex = path.findIndex(p => p.r === cell.r && p.c === cell.c);
+        if (existingIndex !== -1) {
+          if (existingIndex <= path.length - 3) {
+            // Valid loop formed!
+            path.push(cell);
+            isLoopCreated = true;
+            loopStartIndex = existingIndex;
+            sound.playLoop();
+          }
+        } else if (!isLoopCreated) {
+          path.push(cell);
+          checkLoop();
+          sound.playConnect(path.length);
+        }
+      }
+    }
+
+    function checkLoop() {
+      isLoopCreated = false;
+      loopStartIndex = -1;
+      for (let i = 0; i < path.length; i++) {
+        for (let j = i + 3; j < path.length; j++) {
+          if (path[i].r === path[j].r && path[i].c === path[j].c) {
+            isLoopCreated = true;
+            loopStartIndex = i;
+            break;
+          }
+        }
+      }
+    }
+
+    function handlePointerUp() {
+      if (!isDragging) return;
+      isDragging = false;
+
+      if (path.length >= 2) {
+        startFlight();
+      } else {
+        path = [];
+      }
+    }
+
+    canvas.addEventListener('mousedown', handlePointerDown);
+    canvas.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('mouseup', handlePointerUp);
+
+    canvas.addEventListener('touchstart', handlePointerDown, { passive: false });
+    canvas.addEventListener('touchmove', handlePointerMove, { passive: false });
+    window.addEventListener('touchend', handlePointerUp);
+
+    // --- BOOSTER ACTIONS ---
+    function useTurboJet() {
+      if (coins < BOOSTERS.turbo.cost || turboActive) return;
+      coins -= BOOSTERS.turbo.cost;
+      turboActive = true;
+      turboTimer = 5; // 5 seconds
+      sound.playBooster();
+      addPopup("TURBO BOOST!", 180, 280, '#EF4444');
+    }
+
+    function useSunShield() {
+      if (coins < BOOSTERS.shield.cost) return;
+      coins -= BOOSTERS.shield.cost;
+      shieldActive = true;
+      shieldCount++;
+
+      // Clear 3 clouds
+      let cleared = 0;
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (grid[r][c] === ITEM_CLOUD && cleared < 3) {
+            grid[r][c] = ITEM_COIN;
+            cleared++;
+            const p = getCellCenter(r, c);
+            spawnBurstParticles(p.x, p.y, '#F97316');
+          }
+        }
+      }
+      sound.playBooster();
+      addPopup("SUN SHIELD!", 180, 280, '#F97316');
+    }
+
+    function useSquadronCall() {
+      if (coins < BOOSTERS.squadron.cost || squadronJets.length > 0) return;
+      coins -= BOOSTERS.squadron.cost;
+
+      // Spawn 6 jet formation sweeping up
+      squadronJets = [];
+      for (let i = 0; i < 6; i++) {
+        squadronJets.push({
+          x: 40 + i * 56,
+          y: 640 + i * 15,
+          speed: 12
+        });
+      }
+
+      // Collect all items on grid
+      let collectedScore = 0;
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (grid[r][c] === ITEM_RING || grid[r][c] === ITEM_COIN || grid[r][c] === ITEM_GOLD_STAR) {
+            if (grid[r][c] === ITEM_RING) ringsCollected++;
+            collectedScore += 200;
+            grid[r][c] = ITEM_EMPTY;
+          }
+        }
+      }
+      score += collectedScore;
+      sound.playFever();
+      addPopup("SQUADRON SWEEP!", 180, 280, '#EAB308');
+    }
+
+    // --- FLIGHT & EXECUTION LOGIC ---
+    function startFlight() {
+      isPlaneFlying = true;
+      flightPath = path.map(p => getCellCenter(p.r, p.c));
+      flightProgress = 0;
+      
+      // Calculate sakura loop bonus if present
+      if (isLoopCreated) {
+        sound.playLoop();
+        addPopup("SAKURA LOOP! x2", 180, 200, '#EC4899');
+        purifyCloudsAroundLoop();
+      }
+    }
+
+    function purifyCloudsAroundLoop() {
+      // Find bounding box or adjacent of loop
+      const loopCells = path.slice(loopStartIndex);
+      loopCells.forEach(cell => {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            let nr = cell.r + dr;
+            let nc = cell.c + dc;
+            if (nr >= 0 && nr < GRID_SIZE && nc >= 0 && nc < GRID_SIZE) {
+              if (grid[nr][nc] === ITEM_CLOUD) {
+                grid[nr][nc] = ITEM_COIN;
+                const pt = getCellCenter(nr, nc);
+                spawnBurstParticles(pt.x, pt.y, '#EC4899');
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function updateFlight(dt) {
+      if (!isPlaneFlying || flightPath.length < 2) return;
+
+      const idx = Math.floor(flightProgress);
+      const nextIdx = Math.min(idx + 1, flightPath.length - 1);
+      const t = flightProgress - idx;
+
+      const p1 = flightPath[idx];
+      const p2 = flightPath[nextIdx];
+
+      jetPos.x = p1.x + (p2.x - p1.x) * t;
+      jetPos.y = p1.y + (p2.y - p1.y) * t;
+      jetPos.angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+      // Spawn smoke trail
+      const rainbowColors = ['#EF4444', '#F97316', '#EAB308', '#10B981', '#3B82F6', '#8B5CF6'];
+      smokeTrail.push({
+        x: jetPos.x - Math.cos(jetPos.angle) * 15,
+        y: jetPos.y - Math.sin(jetPos.angle) * 15,
+        radius: 8 + Math.random() * 4,
+        color: rainbowColors[smokeTrail.length % rainbowColors.length],
+        life: 1.0
+      });
+
+      // Advance flight
+      const currentSpeed = (turboActive || feverActive) ? flightSpeed * 1.5 : flightSpeed;
+      flightProgress += currentSpeed / 50;
+
+      // Check current cell item collection
+      const currCell = path[Math.min(idx, path.length - 1)];
+      if (currCell && grid[currCell.r][currCell.c] !== ITEM_EMPTY) {
+        const item = grid[currCell.r][currCell.c];
+        const p = getCellCenter(currCell.r, currCell.c);
+        let multiplier = (isLoopCreated ? 2 : 1) * (feverActive ? 3 : 1) * (turboActive ? 2 : 1);
+
+        if (item === ITEM_RING) {
+          ringsCollected++;
+          score += 150 * multiplier;
+          feverGauge = Math.min(100, feverGauge + 12);
+          sound.playCollectRing();
+          addPopup(`+${150 * multiplier}`, p.x, p.y, '#FBBF24');
+          spawnBurstParticles(p.x, p.y, '#F59E0B');
+          grid[currCell.r][currCell.c] = ITEM_EMPTY;
+        } else if (item === ITEM_COIN) {
+          coins += 10;
+          score += 50 * multiplier;
+          sound.playCollectCoin();
+          addPopup(`+10 Gold`, p.x, p.y, '#FDE047');
+          spawnBurstParticles(p.x, p.y, '#FBBF24');
+          grid[currCell.r][currCell.c] = ITEM_EMPTY;
+        } else if (item === ITEM_GOLD_STAR) {
+          score += 300 * multiplier;
+          sound.playCollectRing();
+          addPopup(`+${300 * multiplier}`, p.x, p.y, '#38BDF8');
+          spawnBurstParticles(p.x, p.y, '#BAE6FD');
+          grid[currCell.r][currCell.c] = ITEM_EMPTY;
+        } else if (item === ITEM_CLOUD) {
+          if (turboActive || feverActive) {
+            // Destroy cloud smoothly
+            grid[currCell.r][currCell.c] = ITEM_EMPTY;
+            score += 200;
+            sound.playHit();
+            addPopup("SMASH!", p.x, p.y, '#EF4444');
+            spawnBurstParticles(p.x, p.y, '#6B7280');
+          } else if (shieldActive) {
+            shieldCount--;
+            if (shieldCount <= 0) shieldActive = false;
+            grid[currCell.r][currCell.c] = ITEM_EMPTY;
+            sound.playHit();
+            addPopup("SHIELDED!", p.x, p.y, '#F97316');
+          } else {
+            // Take damage / Lose fuel
+            fuel = Math.max(0, fuel - 20);
+            sound.playHit();
+            addPopup("-20 Fuel!", p.x, p.y, '#DC2626');
+            spawnBurstParticles(p.x, p.y, '#4C1D95');
+          }
+        }
+      }
+
+      // Check flight finished
+      if (flightProgress >= flightPath.length - 1) {
+        isPlaneFlying = false;
+        path = [];
+        replenishGrid();
+
+        // Check Stage Clear condition
+        if (ringsCollected >= targetRings) {
+          sound.playFever();
+          state = 'STAGE_CLEAR';
+          if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('blue_impulse_highscore', highScore);
+          }
+        }
+      }
+    }
+
+    function replenishGrid() {
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (grid[r][c] === ITEM_EMPTY) {
+            let rand = Math.random();
+            if (rand < 0.55) grid[r][c] = ITEM_RING;
+            else if (rand < 0.8) grid[r][c] = ITEM_COIN;
+            else grid[r][c] = ITEM_CLOUD;
+          }
+        }
+      }
+    }
+
+    // --- POPUPS & PARTICLES ---
+    function addPopup(text, x, y, color) {
+      popups.push({ text, x, y, color, life: 1.0, vy: -1.5 });
+    }
+
+    function spawnBurstParticles(x, y, color) {
+      for (let i = 0; i < 12; i++) {
+        let angle = Math.random() * Math.PI * 2;
+        let speed = 1.5 + Math.random() * 3.5;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          color,
+          radius: 3 + Math.random() * 3,
+          life: 1.0
+        });
+      }
+    }
+
+    // --- GAME UPDATE LOOP ---
+    let lastTime = performance.now();
+    function update(now) {
+      let dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      // Update background clouds
+      bgClouds.forEach(c => {
+        c.x += c.speed;
+        if (c.x > LOGICAL_W + 60) c.x = -60;
+      });
+
+      if (state === 'PLAYING') {
+        // Decrease fuel
+        fuel = Math.max(0, fuel - dt * 2.5);
+        if (fuel <= 0) {
+          state = 'GAME_OVER';
+          if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('blue_impulse_highscore', highScore);
+          }
+        }
+
+        // FEVER Mode Management
+        if (feverGauge >= 100 && !feverActive) {
+          feverActive = true;
+          feverTimer = 10.0;
+          feverGauge = 100;
+          sound.playFever();
+          addPopup("FEVER TIME! x3", 180, 120, '#F59E0B');
+
+          // Transform clouds to Gold Stars during FEVER
+          for (let r = 0; r < GRID_SIZE; r++) {
+            for (let c = 0; c < GRID_SIZE; c++) {
+              if (grid[r][c] === ITEM_CLOUD) grid[r][c] = ITEM_GOLD_STAR;
+            }
+          }
+        }
+
+        if (feverActive) {
+          feverTimer -= dt;
+          if (feverTimer <= 0) {
+            feverActive = false;
+            feverGauge = 0;
+          }
+        }
+
+        // Turbo Timer Management
+        if (turboActive) {
+          turboTimer -= dt;
+          if (turboTimer <= 0) turboActive = false;
+        }
+
+        // Update Flight
+        updateFlight(dt);
+
+        // Update Squadron Jets
+        for (let i = squadronJets.length - 1; i >= 0; i--) {
+          let sj = squadronJets[i];
+          sj.y -= sj.speed;
+          smokeTrail.push({
+            x: sj.x,
+            y: sj.y + 10,
+            radius: 5,
+            color: '#FDE047',
+            life: 0.6
+          });
+          if (sj.y < -50) squadronJets.splice(i, 1);
+        }
+      }
+
+      // Update Smoke Trail
+      for (let i = smokeTrail.length - 1; i >= 0; i--) {
+        smokeTrail[i].life -= dt * 1.5;
+        smokeTrail[i].radius += dt * 8;
+        if (smokeTrail[i].life <= 0) smokeTrail.splice(i, 1);
+      }
+
+      // Update Particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= dt * 2;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      // Update Popups
+      for (let i = popups.length - 1; i >= 0; i--) {
+        let pop = popups[i];
+        pop.y += pop.vy;
+        pop.life -= dt * 1.2;
+        if (pop.life <= 0) popups.splice(i, 1);
+      }
+    }
+
+    // --- DRAWING / RENDERING FUNCTIONS ---
+    function render() {
+      ctx.save();
+      ctx.scale(scale * dpr, scale * dpr);
+      ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      drawBackground();
+      drawGridArea();
+      drawPathAndNodes();
+      drawGridItems();
+      drawSmokeTrail();
+      drawJetPlane(jetPos.x, jetPos.y, jetPos.angle, 1.0);
+      drawSquadron();
+      drawParticlesAndPopups();
+      drawHUD();
+      drawBottomBoosterUI();
+
+      if (state === 'TITLE') drawTitleOverlay();
+      else if (state === 'PAUSED') drawPauseOverlay();
+      else if (state === 'STAGE_CLEAR') drawStageClearOverlay();
+      else if (state === 'GAME_OVER') drawGameOverOverlay();
+      else if (state === 'SHOP') drawShopOverlay();
+
+      ctx.restore();
+    }
+
+    // 1. SKY & NARA HILLS BACKGROUND
+    function drawBackground() {
+      // Sky Gradient (#38BDF8 to #BAE6FD)
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, LOGICAL_H);
+      skyGrad.addColorStop(0, '#38BDF8');
+      skyGrad.addColorStop(0.65, '#BAE6FD');
+      skyGrad.addColorStop(1, '#E0F2FE');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      // Distant Animated Clouds
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      bgClouds.forEach(c => {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 20 * c.scale, 0, Math.PI * 2);
+        ctx.arc(c.x + 15 * c.scale, c.y - 10 * c.scale, 25 * c.scale, 0, Math.PI * 2);
+        ctx.arc(c.x + 35 * c.scale, c.y, 20 * c.scale, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Nara Hills (#34D399 / #059669)
+      ctx.fillStyle = '#34D399';
+      ctx.beginPath();
+      ctx.arc(60, 520, 140, Math.PI, 0, true);
+      ctx.arc(300, 530, 160, Math.PI, 0, true);
+      ctx.fill();
+
+      ctx.fillStyle = '#059669';
+      ctx.beginPath();
+      ctx.arc(180, 540, 150, Math.PI, 0, true);
+      ctx.fill();
+
+      // Five-Story Pagoda Silhouette (#64748B) on Left Hill
+      ctx.fillStyle = '#475569';
+      const px = 60, py = 460;
+      // Roof levels
+      for (let i = 0; i < 5; i++) {
+        let w = 24 - i * 3;
+        let h = 4;
+        let yLevel = py - i * 9;
+        ctx.fillRect(px - w / 2, yLevel, w, h);
+        ctx.beginPath();
+        ctx.moveTo(px - w / 2 - 4, yLevel + h);
+        ctx.lineTo(px + w / 2 + 4, yLevel + h);
+        ctx.lineTo(px, yLevel - 2);
+        ctx.fill();
+      }
+      // Pagoda Spire
+      ctx.fillRect(px - 1, py - 48, 2, 10);
+
+      // Fluffy Horizon Bottom Clouds
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(30, 480, 45, 0, Math.PI * 2);
+      ctx.arc(90, 470, 55, 0, Math.PI * 2);
+      ctx.arc(170, 485, 50, 0, Math.PI * 2);
+      ctx.arc(250, 470, 60, 0, Math.PI * 2);
+      ctx.arc(330, 480, 45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. 6x6 GRID AREA
+    function drawGridArea() {
+      // Grid Back Plate
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(GRID_OFFSET_X - 5, GRID_OFFSET_Y - 5, GRID_SIZE * CELL_SIZE + 10, GRID_SIZE * CELL_SIZE + 10, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner Grid Lines
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i <= GRID_SIZE; i++) {
+        // Vertical
+        ctx.beginPath();
+        ctx.moveTo(GRID_OFFSET_X + i * CELL_SIZE, GRID_OFFSET_Y);
+        ctx.lineTo(GRID_OFFSET_X + i * CELL_SIZE, GRID_OFFSET_Y + GRID_SIZE * CELL_SIZE);
+        ctx.stroke();
+        // Horizontal
+        ctx.beginPath();
+        ctx.moveTo(GRID_OFFSET_X, GRID_OFFSET_Y + i * CELL_SIZE);
+        ctx.lineTo(GRID_OFFSET_X + GRID_SIZE * CELL_SIZE, GRID_OFFSET_Y + i * CELL_SIZE);
+        ctx.stroke();
+      }
+    }
+
+    // 3. DRAW USER DRAWN PATH & NODES
+    function drawPathAndNodes() {
+      if (path.length < 1) return;
+
+      // Draw Path Line
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Glow effect
+      ctx.shadowColor = isLoopCreated ? '#EC4899' : '#0284C7';
+      ctx.shadowBlur = 12;
+
+      ctx.strokeStyle = isLoopCreated ? '#F472B6' : '#38BDF8';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      const startPt = getCellCenter(path[0].r, path[0].c);
+      ctx.moveTo(startPt.x, startPt.y);
+      for (let i = 1; i < path.length; i++) {
+        const pt = getCellCenter(path[i].r, path[i].c);
+        ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+
+      // Inner crisp white core line
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Node highlights
+      path.forEach((p, idx) => {
+        const pt = getCellCenter(p.r, p.c);
+        ctx.fillStyle = (isLoopCreated && idx >= loopStartIndex) ? '#F472B6' : '#0284C7';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      ctx.restore();
+    }
+
+    // 4. DRAW ITEMS ON GRID
+    function drawGridItems() {
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          const item = grid[r][c];
+          if (item === ITEM_EMPTY) continue;
+
+          const p = getCellCenter(r, c);
+
+          if (item === ITEM_RING) {
+            drawStarRing(p.x, p.y);
+          } else if (item === ITEM_CLOUD) {
+            drawAngryCloud(p.x, p.y);
+          } else if (item === ITEM_COIN) {
+            drawGoldCoin(p.x, p.y);
+          } else if (item === ITEM_GOLD_STAR) {
+            drawGoldStar(p.x, p.y);
+          }
+        }
+      }
+    }
+
+    function drawStarRing(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Subtle vertical hover bobbing
+      const bob = Math.sin(Date.now() * 0.005 + x + y) * 3;
+      ctx.translate(0, bob);
+
+      // Shiny Ring Gradient
+      const grad = ctx.createRadialGradient(0, 0, 10, 0, 0, 20);
+      grad.addColorStop(0, '#FDE047');
+      grad.addColorStop(0.7, '#F59E0B');
+      grad.addColorStop(1, '#D97706');
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 6;
+      ctx.shadowColor = '#F59E0B';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner sparkle star embellishment
+      ctx.fillStyle = '#FFFFFF';
+      drawStar(14, 0, 5, 4, 2);
+      drawStar(-14, 0, 5, 4, 2);
+
+      ctx.restore();
+    }
+
+    function drawAngryCloud(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Dark Purple Cloud Body
+      ctx.fillStyle = '#6B7280';
+      ctx.shadowColor = '#4C1D95';
+      ctx.shadowBlur = 6;
+
+      ctx.beginPath();
+      ctx.arc(-10, 2, 12, 0, Math.PI * 2);
+      ctx.arc(10, 2, 12, 0, Math.PI * 2);
+      ctx.arc(0, -8, 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Angry Eyebrows & Eyes
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#1E1B4B';
+      ctx.lineWidth = 2.5;
+
+      // Left Angry Brow
+      ctx.beginPath();
+      ctx.moveTo(-14, -6);
+      ctx.lineTo(-4, -2);
+      ctx.stroke();
+
+      // Right Angry Brow
+      ctx.beginPath();
+      ctx.moveTo(14, -6);
+      ctx.lineTo(4, -2);
+      ctx.stroke();
+
+      // Eyes
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(-8, 2, 2.5, 0, Math.PI * 2);
+      ctx.arc(8, 2, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawGoldCoin(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.shadowColor = '#FBBF24';
+      ctx.shadowBlur = 6;
+
+      // Outer Rim
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inner Face
+      ctx.fillStyle = '#FDE047';
+      ctx.beginPath();
+      ctx.arc(0, 0, 9, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Coin Star Symbol
+      ctx.fillStyle = '#D97706';
+      drawStar(0, 0, 5, 5, 2.5);
+
+      ctx.restore();
+    }
+
+    function drawGoldStar(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.shadowColor = '#38BDF8';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#FDE047';
+      drawStar(0, 0, 5, 14, 7);
+      ctx.restore();
+    }
+
+    function drawStar(cx, cy, spikes, outerRadius, innerRadius) {
+      let rot = Math.PI / 2 * 3;
+      let x = cx;
+      let y = cy;
+      let step = Math.PI / spikes;
+
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - outerRadius);
+      for (let i = 0; i < spikes; i++) {
+        x = cx + Math.cos(rot) * outerRadius;
+        y = cy + Math.sin(rot) * outerRadius;
+        ctx.lineTo(x, y);
+        rot += step;
+
+        x = cx + Math.cos(rot) * innerRadius;
+        y = cy + Math.sin(rot) * innerRadius;
+        ctx.lineTo(x, y);
+        rot += step;
+      }
+      ctx.lineTo(cx, cy - outerRadius);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 5. DRAW SMOKE TRAIL
+    function drawSmokeTrail() {
+      smokeTrail.forEach(st => {
+        ctx.save();
+        ctx.globalAlpha = st.life;
+        ctx.fillStyle = st.color;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+    }
+
+    // 6. DRAW BLUE IMPULSE JET PLANE
+    function drawJetPlane(x, y, angle, scaleFactor = 1.0) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.scale(scaleFactor, scaleFactor);
+
+      // Drop Shadow
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+      ctx.shadowOffsetY = 8;
+      ctx.shadowBlur = 6;
+
+      // Blue Jet Body (#0284C7)
+      ctx.fillStyle = '#0284C7';
+      ctx.beginPath();
+      ctx.moveTo(22, 0); // Nose tip
+      ctx.quadraticCurveTo(8, -12, -18, -10); // Upper fuselage
+      ctx.lineTo(-22, -18); // Left Wing tip
+      ctx.lineTo(-12, -4);
+      ctx.lineTo(-24, 0); // Tail
+      ctx.lineTo(-12, 4);
+      ctx.lineTo(-22, 18); // Right Wing tip
+      ctx.quadraticCurveTo(8, 12, 22, 0); // Lower fuselage
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.shadowColor = 'transparent';
+
+      // White Canopy & Belly Accents (#FFFFFF)
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.ellipse(4, 0, 10, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Yellow Nose Accent (#FDE047)
+      ctx.fillStyle = '#FDE047';
+      ctx.beginPath();
+      ctx.arc(18, 0, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cute Eyes on Cockpit
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.arc(6, -2, 2, 0, Math.PI * 2);
+      ctx.arc(6, 2, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eye Shines
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(7, -2.5, 0.8, 0, Math.PI * 2);
+      ctx.arc(7, 1.5, 0.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawSquadron() {
+      squadronJets.forEach(sj => {
+        drawJetPlane(sj.x, sj.y, -Math.PI / 2, 0.7);
+      });
+    }
+
+    // 7. PARTICLES & POPUPS
+    function drawParticlesAndPopups() {
+      particles.forEach(p => {
+        ctx.save();
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      popups.forEach(pop => {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, pop.life);
+        ctx.font = '900 18px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 4;
+        ctx.strokeText(pop.text, pop.x, pop.y);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, pop.x, pop.y);
+        ctx.restore();
+      });
+    }
+
+    // 8. HUD OVERLAY (NAVY RIBBON, FEVER BAR, SCORE, COIN)
+    function drawHUD() {
+      // Deep Blue HUD Ribbon Background (#1E40AF, Gold Trim #FBBF24)
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+      ctx.shadowOffsetY = 4;
+      ctx.shadowBlur = 6;
+
+      const ribGrad = ctx.createLinearGradient(0, 0, 0, 75);
+      ribGrad.addColorStop(0, '#1E40AF');
+      ribGrad.addColorStop(1, '#1E3A8A');
+
+      ctx.fillStyle = ribGrad;
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 3;
+
+      ctx.beginPath();
+      ctx.moveTo(10, 15);
+      ctx.lineTo(350, 15);
+      ctx.lineTo(340, 75);
+      ctx.lineTo(20, 75);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+
+      // SCORE Text
+      ctx.font = '900 13px sans-serif';
+      ctx.fillStyle = '#BAE6FD';
+      ctx.textAlign = 'left';
+      ctx.fillText("SCORE:", 32, 38);
+
+      ctx.font = '900 20px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(score.toLocaleString(), 32, 60);
+
+      // COIN Counter
+      ctx.font = '900 18px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'right';
+      ctx.fillText(coins.toLocaleString(), 325, 52);
+      drawGoldCoin(335 - ctx.measureText(coins.toLocaleString()).width - 14, 46);
+
+      // Central STAGE Shield Badge
+      ctx.fillStyle = '#F59E0B';
+      ctx.strokeStyle = '#FDE047';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(180, 5);
+      ctx.lineTo(215, 18);
+      ctx.lineTo(210, 62);
+      ctx.lineTo(180, 78);
+      ctx.lineTo(150, 62);
+      ctx.lineTo(145, 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '900 11px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.fillText("STAGE", 180, 30);
+
+      ctx.font = '900 26px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(stage, 180, 58);
+
+      // Rainbow FEVER Bar (y: 88 ~ 118)
+      const feverBarX = 40;
+      const feverBarY = 92;
+      const feverBarW = 280;
+      const feverBarH = 22;
+
+      // Bar Frame
+      ctx.fillStyle = '#0F172A';
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(feverBarX, feverBarY, feverBarW, feverBarH, 11);
+      ctx.fill();
+      ctx.stroke();
+
+      // Rainbow Fill
+      const fillW = (feverGauge / 100) * (feverBarW - 4);
+      if (fillW > 0) {
+        const rainbowGrad = ctx.createLinearGradient(feverBarX, 0, feverBarX + feverBarW, 0);
+        rainbowGrad.addColorStop(0, '#EF4444');
+        rainbowGrad.addColorStop(0.2, '#F97316');
+        rainbowGrad.addColorStop(0.4, '#FBBF24');
+        rainbowGrad.addColorStop(0.6, '#10B981');
+        rainbowGrad.addColorStop(0.8, '#3B82F6');
+        rainbowGrad.addColorStop(1, '#8B5CF6');
+
+        ctx.fillStyle = rainbowGrad;
+        ctx.beginPath();
+        ctx.roundRect(feverBarX + 2, feverBarY + 2, fillW, feverBarH - 4, 9);
+        ctx.fill();
+      }
+
+      // "FEVER!" Label
+      ctx.font = '900 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 3;
+      ctx.strokeText(feverActive ? `FEVER TIME! (${Math.ceil(feverTimer)}s)` : "FEVER!", 180, 108);
+      ctx.fillStyle = feverActive ? '#FDE047' : '#FFFFFF';
+      ctx.fillText(feverActive ? `FEVER TIME! (${Math.ceil(feverTimer)}s)` : "FEVER!", 180, 108);
+
+      // Target Rings / Fuel Gauge Line
+      ctx.font = '800 12px sans-serif';
+      ctx.fillStyle = '#0284C7';
+      ctx.textAlign = 'left';
+      ctx.fillText(`TARGET RINGS: ${ringsCollected} / ${targetRings}`, 30, 134);
+
+      // Fuel Bar
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fillRect(210, 126, 120, 10);
+      ctx.fillStyle = fuel > 30 ? '#10B981' : '#EF4444';
+      ctx.fillRect(210, 126, Math.max(0, (fuel / fuelMax) * 120), 10);
+
+      ctx.restore();
+    }
+
+    // 9. BOTTOM 3 BOOSTER BUTTONS & SYSTEM BUTTONS
+    function drawBottomBoosterUI() {
+      ctx.save();
+
+      // Bottom Curved Container (#38BDF8 / Panel background)
+      ctx.fillStyle = '#0284C7';
+      ctx.beginPath();
+      ctx.roundRect(10, 500, 340, 130, 24);
+      ctx.fill();
+
+      // Draw 3 Big Glossy Buttons: Red, Orange, Yellow
+      const btnCenters = [
+        { x: 70, y: 550, color: '#EF4444', icon: 'turbo', label: 'Turbo Jet', cost: BOOSTERS.turbo.cost },
+        { x: 180, y: 550, color: '#F97316', icon: 'shield', label: 'Sun Shield', cost: BOOSTERS.shield.cost },
+        { x: 290, y: 550, color: '#EAB308', icon: 'squadron', label: 'Squadron Call', cost: BOOSTERS.squadron.cost }
+      ];
+
+      btnCenters.forEach(btn => {
+        // Outer Shadow & Ring
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+        ctx.shadowOffsetY = 4;
+        ctx.shadowBlur = 6;
+
+        ctx.fillStyle = btn.color;
+        ctx.beginPath();
+        ctx.arc(btn.x, btn.y, 35, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+
+        // Gloss Overlay Gradient
+        const glossGrad = ctx.createLinearGradient(btn.x, btn.y - 35, btn.x, btn.y);
+        glossGrad.addColorStop(0, 'rgba(255, 255, 255, 0.6)');
+        glossGrad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+        ctx.fillStyle = glossGrad;
+        ctx.beginPath();
+        ctx.arc(btn.x, btn.y, 32, Math.PI, 0);
+        ctx.fill();
+
+        // Button Border
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(btn.x, btn.y, 35, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Icon Graphic
+        if (btn.icon === 'turbo') {
+          drawJetPlane(btn.x, btn.y, -Math.PI / 4, 0.6);
+        } else if (btn.icon === 'shield') {
+          // Smiling Sun
+          ctx.fillStyle = '#FDE047';
+          ctx.beginPath();
+          ctx.arc(btn.x, btn.y, 14, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(btn.x - 5, btn.y - 3, 3, 3);
+          ctx.fillRect(btn.x + 2, btn.y - 3, 3, 3);
+        } else if (btn.icon === 'squadron') {
+          // 3 Mini Jets
+          drawJetPlane(btn.x, btn.y - 8, -Math.PI / 2, 0.35);
+          drawJetPlane(btn.x - 12, btn.y + 8, -Math.PI / 2, 0.35);
+          drawJetPlane(btn.x + 12, btn.y + 8, -Math.PI / 2, 0.35);
+        }
+
+        // Label below button
+        ctx.font = '900 11px sans-serif';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#0284C7';
+        ctx.lineWidth = 3;
+        ctx.strokeText(btn.label, btn.x, btn.y + 48);
+        ctx.fillText(btn.label, btn.x, btn.y + 48);
+
+        // Cost Badge
+        ctx.font = '800 10px sans-serif';
+        ctx.fillStyle = '#FDE047';
+        ctx.fillText(`${btn.cost}G`, btn.x, btn.y + 60);
+      });
+
+      // Pause Button (Left Bottom)
+      ctx.fillStyle = '#1E40AF';
+      ctx.beginPath();
+      ctx.arc(30, 615, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(24, 609, 4, 12);
+      ctx.fillRect(32, 609, 4, 12);
+
+      // Shop Button (Right Bottom)
+      ctx.fillStyle = '#1E40AF';
+      ctx.beginPath();
+      ctx.arc(330, 615, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.font = '800 10px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.fillText("SHOP", 330, 619);
+
+      ctx.restore();
+    }
+
+    // --- OVERLAY MODALS & SCREENS ---
+    function drawTitleOverlay() {
+      drawDimBackground();
+      ctx.save();
+
+      // Title Card Panel
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.roundRect(30, 140, 300, 360, 24);
+      ctx.fill();
+      ctx.stroke();
+
+      // Title Text
+      ctx.font = '900 24px sans-serif';
+      ctx.fillStyle = '#0284C7';
+      ctx.textAlign = 'center';
+      ctx.fillText("ぐるっと！青空ルート飛行", 180, 200);
+
+      ctx.font = '800 14px sans-serif';
+      ctx.fillStyle = '#64748B';
+      ctx.fillText("ブルーインパルス・アクロバットパズル", 180, 230);
+
+      // Deform Jet Artwork
+      drawJetPlane(180, 300, -Math.PI / 6, 1.4);
+
+      // High score
+      ctx.font = '800 14px sans-serif';
+      ctx.fillStyle = '#D97706';
+      ctx.fillText(`BEST SCORE: ${highScore.toLocaleString()}`, 180, 390);
+
+      // Start Button
+      ctx.fillStyle = '#10B981';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(80, 420, 200, 50, 25);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '900 20px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText("TAP TO FLY!", 180, 452);
+
+      ctx.restore();
+    }
+
+    function drawStageClearOverlay() {
+      drawDimBackground();
+      ctx.save();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#10B981';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(40, 180, 280, 280, 24);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '900 28px sans-serif';
+      ctx.fillStyle = '#10B981';
+      ctx.textAlign = 'center';
+      ctx.fillText("STAGE CLEAR!", 180, 240);
+
+      ctx.font = '800 18px sans-serif';
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(`Score: ${score.toLocaleString()}`, 180, 290);
+      ctx.fillText(`Coins: ${coins.toLocaleString()}`, 180, 320);
+
+      // Next Stage Button
+      ctx.fillStyle = '#38BDF8';
+      ctx.beginPath();
+      ctx.roundRect(80, 370, 200, 50, 25);
+      ctx.fill();
+
+      ctx.font = '900 18px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText("NEXT STAGE", 180, 402);
+
+      ctx.restore();
+    }
+
+    function drawGameOverOverlay() {
+      drawDimBackground();
+      ctx.save();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(40, 180, 280, 280, 24);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '900 28px sans-serif';
+      ctx.fillStyle = '#EF4444';
+      ctx.textAlign = 'center';
+      ctx.fillText("GAME OVER", 180, 240);
+
+      ctx.font = '800 16px sans-serif';
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(`Final Score: ${score.toLocaleString()}`, 180, 290);
+      ctx.fillText(`Best Score: ${highScore.toLocaleString()}`, 180, 320);
+
+      // Retry Button
+      ctx.fillStyle = '#EF4444';
+      ctx.beginPath();
+      ctx.roundRect(80, 370, 200, 50, 25);
+      ctx.fill();
+
+      ctx.font = '900 18px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText("RETRY", 180, 402);
+
+      ctx.restore();
+    }
+
+    function drawPauseOverlay() {
+      drawDimBackground();
+      ctx.save();
+      ctx.font = '900 32px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.fillText("PAUSED", 180, 300);
+
+      ctx.font = '800 16px sans-serif';
+      ctx.fillText("Tap anywhere to resume", 180, 340);
+      ctx.restore();
+    }
+
+    function drawShopOverlay() {
+      drawDimBackground();
+      ctx.save();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(30, 150, 300, 340, 24);
+      ctx.fill();
+
+      ctx.font = '900 22px sans-serif';
+      ctx.fillStyle = '#0284C7';
+      ctx.textAlign = 'center';
+      ctx.fillText("BOOSTER SHOP", 180, 190);
+
+      ctx.font = '800 14px sans-serif';
+      ctx.fillStyle = '#64748B';
+      ctx.fillText("Earn coins in-game to buy boosters!", 180, 220);
+
+      // Booster list
+      let yOffset = 260;
+      Object.keys(BOOSTERS).forEach(k => {
+        let b = BOOSTERS[k];
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(50, yOffset - 20, 260, 45);
+
+        ctx.font = '900 14px sans-serif';
+        ctx.fillStyle = '#0F172A';
+        ctx.textAlign = 'left';
+        ctx.fillText(b.name, 65, yOffset + 5);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#D97706';
+        ctx.fillText(`${b.cost} G`, 295, yOffset + 5);
+
+        yOffset += 55;
+      });
+
+      ctx.font = '800 14px sans-serif';
+      ctx.fillStyle = '#0284C7';
+      ctx.textAlign = 'center';
+      ctx.fillText("Tap anywhere to exit", 180, 460);
+
+      ctx.restore();
+    }
+
+    function drawDimBackground() {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    }
+
+    // --- MAIN GAME LOOP ---
+    function gameLoop(now) {
+      update(now);
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // Start Engine
+    initStage(1);
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
