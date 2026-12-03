@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ど迫力！今年の漢字道場</title>
+    <style>
+        body { margin: 0; background: #1e293b; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: 'Helvetica Neue', Arial, sans-serif; }
+        #gameCanvas { background: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.5); cursor: pointer; }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = 360, H = 640;
+canvas.width = W * window.devicePixelRatio;
+canvas.height = H * window.devicePixelRatio;
+ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+
+let state = 'TITLE'; // TITLE, PLAY, FEVER, RESULT
+let score = 0, highScore = localStorage.getItem('kanji_highscore') || 0;
+let ink = 100, fever = 0, combo = 1;
+let stage = 1;
+
+// Input handling
+let isDrawing = false;
+canvas.addEventListener('pointerdown', e => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (W / rect.width);
+    const y = (e.clientY - rect.top) * (H / rect.height);
+    if(state === 'TITLE') state = 'PLAY';
+    else if(y > 530) handleBoosters(x);
+    else isDrawing = true;
+});
+
+function handleBoosters(x) {
+    if(x < 120) ink = 100; // Refill
+    else if(x < 240) fever += 20; // Fan
+    else fever = 100; // Gold
+}
+
+function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // Background (Simplified Kiyomizu-dera)
+    ctx.fillStyle = '#7DD3FC'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#EA580C'; ctx.fillRect(0, 400, W, 240); // Stage
+    
+    // HUD
+    ctx.fillStyle = '#DC2626'; ctx.fillRect(0,0,W,135);
+    ctx.fillStyle = '#F59E0B'; ctx.fillRect(0, 130, W, 5);
+    ctx.fillStyle = 'white'; ctx.font = '20px Arial';
+    ctx.fillText(`STAGE ${stage}  SCORE: ${score}`, 20, 40);
+    
+    // Canvas
+    ctx.fillStyle = '#FFFBEB'; ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 5; ctx.strokeRect(55, 230, 240, 240);
+    ctx.fillRect(55, 230, 240, 240);
+
+    // Boosters
+    ['#3B82F6', '#22C55E', '#EAB308'].forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.beginPath();
+        ctx.arc(70 + i*110, 580, 40, 0, Math.PI*2);
+        ctx.fill();
+    });
+
+    if(state === 'TITLE') {
+        ctx.fillStyle = 'black';
+        ctx.fillText('タップして開始', 120, 320);
+    } else {
+        // Game Logic
+        if(isDrawing) {
+            ink -= 0.5;
+            fever += 0.2;
+        }
+        if(fever >= 100) state = 'FEVER';
+        
+        // Character (Shiba)
+        ctx.fillStyle = '#D97706';
+        ctx.fillRect(250, 400, 50, 80); // Simple Shiba
+    }
+
+    requestAnimationFrame(draw);
+}
+
+// Simple Web Audio Synth
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(freq, type, duration) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + duration);
+}
+
+draw();
+</script>
+</body>
+</html>
