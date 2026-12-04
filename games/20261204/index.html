@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>名探偵ワンコの推理パズル</title>
+    <style>
+        body { margin: 0; background: #262626; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: 'Helvetica Neue', sans-serif; }
+        canvas { background: #FEF3C7; box-shadow: 0 0 20px rgba(0,0,0,0.5); cursor: pointer; }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = 360, H = 640;
+canvas.width = W; canvas.height = H;
+
+let gameState = 'START'; // START, PLAY, FEVER, CLEAR, GAMEOVER
+let score = 0, coins = 180, timer = 60;
+let fever = 0;
+let grid = [];
+const COLS = 5, ROWS = 5;
+
+// Initialize Grid
+function initGrid() {
+    grid = [];
+    for(let i=0; i<COLS*ROWS; i++) grid.push(Math.floor(Math.random()*5));
+}
+
+function draw() {
+    ctx.clearRect(0, 0, W, H);
+    
+    // Background
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fillRect(0, 0, W, H);
+
+    // HUD
+    ctx.fillStyle = '#78350F';
+    ctx.fillRect(0, 0, W, 102);
+    ctx.fillStyle = '#D97706';
+    ctx.fillRect(0, 100, W, 2);
+    
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 16px Arial';
+    ctx.fillText(`SCORE: ${score}`, 20, 40);
+    ctx.fillText(`STAGE 1`, 150, 40);
+    ctx.fillText(`COIN: ${coins}`, 280, 40);
+
+    // Fever Bar
+    ctx.fillStyle = '#333';
+    ctx.fillRect(180, 60, 150, 15);
+    let grad = ctx.createLinearGradient(180, 0, 330, 0);
+    grad.addColorStop(0, 'red'); grad.addColorStop(0.5, 'yellow'); grad.addColorStop(1, 'blue');
+    ctx.fillStyle = grad;
+    ctx.fillRect(180, 60, 150 * (fever/100), 15);
+
+    // Suspect Board
+    ctx.fillStyle = '#A16207';
+    ctx.fillRect(20, 110, 320, 105);
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fillRect(25, 115, 310, 95);
+
+    // Grid
+    ctx.fillStyle = '#78350F';
+    ctx.fillRect(35, 235, 290, 290);
+    for(let y=0; y<5; y++) {
+        for(let x=0; x<5; x++) {
+            ctx.fillStyle = '#D97706';
+            ctx.fillRect(40 + x*56, 240 + y*56, 50, 50);
+        }
+    }
+
+    // Bottom Panel
+    ctx.fillStyle = '#1E293B';
+    ctx.fillRect(0, 530, W, 110);
+    
+    // Buttons
+    drawButton(60, 580, '#FACC15', 'LOUPE');
+    drawButton(180, 580, '#38BDF8', 'FLASH');
+    drawButton(300, 580, '#4ADE80', 'DEDUCT');
+
+    if(gameState === 'START') {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(0,0,W,H);
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 30px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('TAP TO START', W/2, H/2);
+    }
+}
+
+function drawButton(x, y, color, text) {
+    ctx.beginPath();
+    ctx.arc(x, y, 30, 0, Math.PI*2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#FFF';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+}
+
+canvas.addEventListener('mousedown', () => {
+    if(gameState === 'START') gameState = 'PLAY';
+});
+
+function loop() {
+    draw();
+    requestAnimationFrame(loop);
+}
+
+initGrid();
+loop();
+</script>
+</body>
+</html>
