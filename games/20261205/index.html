@@ -1,0 +1,1599 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>まるっと防衛！砂漠のキャラバン隊</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0b132b;
+      overflow: hidden;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial', sans-serif;
+      touch-action: none;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 450px;
+      max-height: 800px;
+      aspect-ratio: 9 / 16;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      background: #000;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="canvas" width="360" height="640"></canvas>
+  </div>
+
+  <script>
+    // --- AUDIO SYNTHESIZER (Web Audio API) ---
+    class SoundFX {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) this.ctx = new AudioContext();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+      playTone(freq, type, duration, startVol = 0.3, endVol = 0) {
+        if (this.muted || !this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+          gain.gain.setValueAtTime(startVol, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(Math.max(endVol, 0.0001), this.ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + duration);
+        } catch (e) {}
+      }
+      playSweep(fStart, fEnd, duration, type = 'sine', vol = 0.3) {
+        if (this.muted || !this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(fStart, this.ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(fEnd, this.ctx.currentTime + duration);
+          gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+          gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + duration);
+        } catch (e) {}
+      }
+      stretch() { this.playTone(150, 'sawtooth', 0.05, 0.1); }
+      shoot() { this.playSweep(200, 600, 0.15, 'triangle', 0.4); }
+      bounce() { this.playSweep(400, 200, 0.08, 'sine', 0.3); }
+      hit() { this.playSweep(180, 60, 0.12, 'square', 0.3); }
+      ricochet() {
+        this.playTone(880, 'sine', 0.1, 0.3);
+        setTimeout(() => this.playTone(1320, 'sine', 0.15, 0.3), 60);
+      }
+      fever() {
+        const notes = [523, 659, 783, 1046];
+        notes.forEach((n, i) => setTimeout(() => this.playTone(n, 'triangle', 0.2, 0.4), i * 80));
+      }
+      heal() { this.playSweep(300, 700, 0.3, 'sine', 0.4); }
+      wall() { this.playSweep(600, 200, 0.3, 'triangle', 0.4); }
+      dash() { this.playSweep(100, 400, 0.5, 'sawtooth', 0.4); }
+      win() {
+        [523, 659, 783, 1046, 1318].forEach((f, i) => setTimeout(() => this.playTone(f, 'triangle', 0.25, 0.4), i * 120));
+      }
+      lose() {
+        [400, 350, 300, 250].forEach((f, i) => setTimeout(() => this.playTone(f, 'sawtooth', 0.3, 0.4), i * 150));
+      }
+    }
+
+    const sfx = new SoundFX();
+
+    // --- GAME ENGINE ---
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const W = 360, H = 640;
+
+    let dpr = window.devicePixelRatio || 1;
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.scale(dpr, dpr);
+    }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    // --- GAME STATES ---
+    const STATE_TITLE = 0;
+    const STATE_PLAYING = 1;
+    const STATE_PAUSE = 2;
+    const STATE_CLEAR = 3;
+    const STATE_GAMEOVER = 4;
+    const STATE_SHOP = 5;
+
+    let gameState = STATE_TITLE;
+    let stage = 1;
+    let score = 19200;
+    let coins = 140;
+    let highScore = parseInt(localStorage.getItem('desert_caravan_hi') || '19200', 10);
+
+    // Caravan Setup
+    let caravanProgress = 0.25; // 0 to 1
+    let caravanHp = 3;
+    let maxHp = 3;
+    let isShielded = false;
+    let shieldTimer = 0;
+    let isMirageWall = false;
+    let mirageTimer = 0;
+
+    // FEVER Mode
+    let feverGauge = 0.65; // 0 to 1
+    let isFever = false;
+    let feverTimer = 0;
+
+    // Slingshot Setup
+    const slingCenter = { x: 180, y: 505 };
+    let isDragging = false;
+    let dragPos = { x: 180, y: 505 };
+    const maxDragDist = 60;
+
+    // Entities
+    let projectiles = [];
+    let enemies = [];
+    let particles = [];
+    let popups = [];
+    let camelDashers = [];
+
+    // Boosters Cooldowns / Costs
+    const boosterCosts = { heal: 30, wall: 40, dash: 50 };
+    const boosterCD = { heal: 0, wall: 0, dash: 0 }; // in frames
+
+    // Time & Anim
+    let animFrame = 0;
+    let enemySpawnTimer = 0;
+
+    // Road Curved Path Definition
+    const roadPoints = [
+      { x: 260, y: 160 },
+      { x: 220, y: 230 },
+      { x: 140, y: 310 },
+      { x: 200, y: 400 },
+      { x: 180, y: 490 }
+    ];
+
+    function getCaravanPos(t) {
+      // Interpolate along road
+      const p0 = { x: 250, y: 170 };
+      const p1 = { x: 130, y: 280 };
+      const p2 = { x: 230, y: 370 };
+      const p3 = { x: 180, y: 470 };
+      
+      let u = 1 - t;
+      let tt = t * t, uu = u * u;
+      let uuu = uu * u, ttt = tt * t;
+
+      let x = uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x;
+      let y = uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y;
+      return { x, y };
+    }
+
+    // Input Handling
+    function getCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: (clientX - rect.left) * (W / rect.width),
+        y: (clientY - rect.top) * (H / rect.height)
+      };
+    }
+
+    function handleStart(p) {
+      sfx.init();
+      if (gameState === STATE_TITLE) {
+        startNewGame();
+        return;
+      }
+      if (gameState === STATE_CLEAR) {
+        stage++;
+        startStage();
+        return;
+      }
+      if (gameState === STATE_GAMEOVER) {
+        startNewGame();
+        return;
+      }
+      if (gameState === STATE_SHOP) {
+        gameState = STATE_PLAYING;
+        return;
+      }
+
+      // Check Buttons
+      // Pause
+      if (p.x < 55 && p.y > 590) {
+        gameState = (gameState === STATE_PLAYING) ? STATE_PAUSE : STATE_PLAYING;
+        return;
+      }
+      // Shop
+      if (p.x > 305 && p.y > 590) {
+        if (gameState === STATE_PLAYING) gameState = STATE_SHOP;
+        return;
+      }
+
+      // Boosters (y: 535 to 615)
+      if (gameState === STATE_PLAYING && p.y > 530 && p.y < 610) {
+        if (p.x > 60 && p.x < 130) triggerBooster('heal');
+        else if (p.x > 145 && p.x < 215) triggerBooster('wall');
+        else if (p.x > 230 && p.x < 300) triggerBooster('dash');
+        return;
+      }
+
+      // Slingshot dragging check
+      if (gameState === STATE_PLAYING) {
+        let dx = p.x - slingCenter.x;
+        let dy = p.y - slingCenter.y;
+        if (Math.hypot(dx, dy) < 70) {
+          isDragging = true;
+          dragPos = { x: p.x, y: p.y };
+          sfx.stretch();
+        }
+      }
+    }
+
+    function handleMove(p) {
+      if (isDragging) {
+        let dx = p.x - slingCenter.x;
+        let dy = p.y - slingCenter.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist > maxDragDist) {
+          let angle = Math.atan2(dy, dx);
+          dragPos.x = slingCenter.x + Math.cos(angle) * maxDragDist;
+          dragPos.y = slingCenter.y + Math.sin(angle) * maxDragDist;
+        } else {
+          dragPos = { x: p.x, y: p.y };
+        }
+      }
+    }
+
+    function handleEnd() {
+      if (isDragging) {
+        isDragging = false;
+        fireSlingshot();
+        dragPos = { ...slingCenter };
+      }
+    }
+
+    window.addEventListener('mousedown', e => handleStart(getCanvasCoords(e)));
+    window.addEventListener('mousemove', e => handleMove(getCanvasCoords(e)));
+    window.addEventListener('mouseup', () => handleEnd());
+
+    window.addEventListener('touchstart', e => { handleStart(getCanvasCoords(e)); e.preventDefault(); }, { passive: false });
+    window.addEventListener('touchmove', e => { handleMove(getCanvasCoords(e)); e.preventDefault(); }, { passive: false });
+    window.addEventListener('touchend', e => { handleEnd(); e.preventDefault(); }, { passive: false });
+
+    // --- GAME LOGIC ---
+    function startNewGame() {
+      stage = 1;
+      score = 0;
+      coins = 100;
+      startStage();
+    }
+
+    function startStage() {
+      caravanProgress = 0.05;
+      caravanHp = 3;
+      feverGauge = 0.0;
+      isFever = false;
+      feverTimer = 0;
+      projectiles = [];
+      enemies = [];
+      particles = [];
+      popups = [];
+      camelDashers = [];
+      gameState = STATE_PLAYING;
+    }
+
+    function fireSlingshot() {
+      let dx = slingCenter.x - dragPos.x;
+      let dy = slingCenter.y - dragPos.y;
+      let power = Math.hypot(dx, dy);
+      if (power < 10) return;
+
+      let speed = Math.min(power * 0.28, 16);
+      let angle = Math.atan2(dy, dx);
+
+      if (isFever) {
+        // 3-Way Shot
+        for (let spread of [-0.25, 0, 0.25]) {
+          projectiles.push({
+            x: slingCenter.x,
+            y: slingCenter.y,
+            vx: Math.cos(angle + spread) * speed,
+            vy: Math.sin(angle + spread) * speed,
+            bounces: 0,
+            radius: 9,
+            active: true
+          });
+        }
+      } else {
+        projectiles.push({
+          x: slingCenter.x,
+          y: slingCenter.y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          bounces: 0,
+          radius: 8,
+          active: true
+        });
+      }
+      sfx.shoot();
+    }
+
+    function triggerBooster(type) {
+      if (type === 'heal') {
+        if (coins >= boosterCosts.heal && boosterCD.heal <= 0) {
+          coins -= boosterCosts.heal;
+          caravanHp = Math.min(caravanHp + 1, maxHp);
+          isShielded = true;
+          shieldTimer = 300; // 5s
+          boosterCD.heal = 180;
+          sfx.heal();
+          createPopup(slingCenter.x, slingCenter.y - 100, 'MANJU HEAL!', '#EF4444');
+        }
+      } else if (type === 'wall') {
+        if (coins >= boosterCosts.wall && boosterCD.wall <= 0) {
+          coins -= boosterCosts.wall;
+          isMirageWall = true;
+          mirageTimer = 300; // 5s
+          boosterCD.wall = 180;
+          sfx.wall();
+          createPopup(180, 300, 'MIRAGE WALL!', '#3B82F6');
+        }
+      } else if (type === 'dash') {
+        if (coins >= boosterCosts.dash && boosterCD.dash <= 0) {
+          coins -= boosterCosts.dash;
+          boosterCD.dash = 240;
+          sfx.dash();
+          createPopup(180, 300, 'CAMEL DASH!', '#EAB308');
+          for (let i = 0; i < 3; i++) {
+            camelDashers.push({ x: 80 + i * 100, y: H + i * 40, speed: 12 });
+          }
+        }
+      }
+    }
+
+    function createPopup(x, y, text, color = '#FACC15', scale = 1.0) {
+      popups.push({ x, y, text, color, scale, opacity: 1.0, vy: -1.5 });
+    }
+
+    function addParticles(x, y, color, count = 8) {
+      for (let i = 0; i < count; i++) {
+        let a = Math.random() * Math.PI * 2;
+        let s = Math.random() * 4 + 1;
+        particles.push({
+          x, y,
+          vx: Math.cos(a) * s,
+          vy: Math.sin(a) * s,
+          life: 1.0,
+          color,
+          size: Math.random() * 5 + 3
+        });
+      }
+    }
+
+    function spawnEnemy() {
+      const types = ['fox', 'crow'];
+      const type = types[Math.floor(Math.random() * types.length)];
+      let spawnLeft = Math.random() < 0.5;
+      let x = spawnLeft ? 35 : W - 35;
+      let y = 120 + Math.random() * 250;
+      let hp = type === 'fox' ? 1 + Math.floor(stage * 0.3) : 1;
+      let speed = (type === 'crow' ? 1.4 : 0.9) + (stage * 0.05);
+
+      enemies.push({
+        x, y, type, hp, maxHp: hp, speed,
+        radius: type === 'fox' ? 16 : 14,
+        animFrame: 0,
+        spawnLeft
+      });
+    }
+
+    // --- UPDATE LOOP ---
+    function update() {
+      animFrame++;
+
+      if (boosterCD.heal > 0) boosterCD.heal--;
+      if (boosterCD.wall > 0) boosterCD.wall--;
+      if (boosterCD.dash > 0) boosterCD.dash--;
+
+      if (gameState !== STATE_PLAYING) return;
+
+      // Caravan Advance
+      let speedMult = isFever ? 0.0006 : 0.0003;
+      caravanProgress += speedMult;
+      if (caravanProgress >= 1.0) {
+        caravanProgress = 1.0;
+        gameState = STATE_CLEAR;
+        if (score > highScore) {
+          highScore = score;
+          localStorage.setItem('desert_caravan_hi', highScore);
+        }
+        sfx.win();
+      }
+
+      // Timers
+      if (shieldTimer > 0) {
+        shieldTimer--;
+        if (shieldTimer <= 0) isShielded = false;
+      }
+      if (mirageTimer > 0) {
+        mirageTimer--;
+        if (mirageTimer <= 0) isMirageWall = false;
+      }
+      if (isFever) {
+        feverTimer--;
+        feverGauge = feverTimer / 600;
+        if (feverTimer <= 0) {
+          isFever = false;
+          feverGauge = 0;
+        }
+      }
+
+      // Spawning Enemies
+      enemySpawnTimer++;
+      let spawnRate = Math.max(70 - stage * 5, 30);
+      if (enemySpawnTimer > spawnRate) {
+        enemySpawnTimer = 0;
+        if (enemies.length < 10) spawnEnemy();
+      }
+
+      // Update Camel Dashers
+      const caravanPos = getCaravanPos(caravanProgress);
+      for (let i = camelDashers.length - 1; i >= 0; i--) {
+        let cd = camelDashers[i];
+        cd.y -= cd.speed;
+        // Hit enemies
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          let e = enemies[j];
+          if (Math.hypot(e.x - cd.x, e.y - cd.y) < 40) {
+            coins += 2;
+            score += 200;
+            addParticles(e.x, e.y, '#FACC15', 12);
+            enemies.splice(j, 1);
+          }
+        }
+        if (cd.y < -50) camelDashers.splice(i, 1);
+      }
+
+      // Update Projectiles
+      for (let i = projectiles.length - 1; i >= 0; i--) {
+        let p = projectiles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+
+        // Wall Ricochet (Left Wall x <= 25, Right Wall x >= 335)
+        if (p.x - p.radius <= 25) {
+          p.x = 25 + p.radius;
+          p.vx = -p.vx;
+          p.bounces++;
+          sfx.bounce();
+          addParticles(p.x, p.y, '#F59E0B', 4);
+        } else if (p.x + p.radius >= 335) {
+          p.x = 335 - p.radius;
+          p.vx = -p.vx;
+          p.bounces++;
+          sfx.bounce();
+          addParticles(p.x, p.y, '#F59E0B', 4);
+        }
+
+        // Top / Bottom bounds
+        if (p.y - p.radius <= 100 || p.y + p.radius >= 530) {
+          p.vy = -p.vy;
+          p.bounces++;
+        }
+
+        // Projectile vs Enemy collision
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          let e = enemies[j];
+          let dist = Math.hypot(p.x - e.x, p.y - e.y);
+          if (dist < p.radius + e.radius) {
+            e.hp--;
+            p.active = false;
+            sfx.hit();
+
+            let combo = Math.min(p.bounces + 1, 4);
+            let comboMult = [1.0, 1.5, 2.0, 3.0][combo - 1];
+            let baseScore = e.type === 'fox' ? 100 : 150;
+            let pts = Math.round(baseScore * comboMult * (isFever ? 3 : 1));
+            score += pts;
+            coins += Math.floor(pts / 50);
+
+            // FEVER increase
+            if (!isFever) {
+              feverGauge += 0.08 * combo;
+              if (feverGauge >= 1.0) {
+                isFever = true;
+                feverGauge = 1.0;
+                feverTimer = 600; // 10s
+                sfx.fever();
+                createPopup(180, 250, 'FEVER MODE!!', '#EC4899', 1.5);
+              }
+            }
+
+            // Ricochet Effect Text
+            if (p.bounces > 0) {
+              sfx.ricochet();
+              createPopup(e.x, e.y - 15, `RICOCHET! x${p.bounces + 1}`, '#EF4444', 1.2);
+            } else {
+              createPopup(e.x, e.y - 10, `+${pts}`, '#FACC15');
+            }
+
+            addParticles(e.x, e.y, e.type === 'fox' ? '#EA580C' : '#374151', 10);
+
+            if (e.hp <= 0) {
+              enemies.splice(j, 1);
+            }
+            break;
+          }
+        }
+
+        if (!p.active || p.bounces > 5) {
+          projectiles.splice(i, 1);
+        }
+      }
+
+      // Update Enemies
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        let e = enemies[i];
+
+        // Move towards Caravan
+        let dx = caravanPos.x - e.x;
+        let dy = caravanPos.y - e.y;
+        let angle = Math.atan2(dy, dx);
+        e.x += Math.cos(angle) * e.speed;
+        e.y += Math.sin(angle) * e.speed;
+
+        // Check collision with Mirage Wall
+        if (isMirageWall) {
+          let mDist = Math.hypot(e.x - caravanPos.x, e.y - caravanPos.y);
+          if (mDist < 55) {
+            e.x -= Math.cos(angle) * (e.speed + 2);
+            e.y -= Math.sin(angle) * (e.speed + 2);
+          }
+        }
+
+        // Collision with Caravan
+        let distCaravan = Math.hypot(e.x - caravanPos.x, e.y - caravanPos.y);
+        if (distCaravan < 26) {
+          if (!isShielded && !isFever) {
+            caravanHp--;
+            sfx.hit();
+            addParticles(caravanPos.x, caravanPos.y, '#EF4444', 15);
+            createPopup(caravanPos.x, caravanPos.y - 30, '-1 HEART', '#EF4444');
+            if (caravanHp <= 0) {
+              gameState = STATE_GAMEOVER;
+              if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('desert_caravan_hi', highScore);
+              }
+              sfx.lose();
+            }
+          } else {
+            createPopup(caravanPos.x, caravanPos.y - 30, 'BLOCKED!', '#60A5FA');
+          }
+          enemies.splice(i, 1);
+        }
+      }
+
+      // Update Particles & Popups
+      for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 0.04;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+      for (let i = popups.length - 1; i >= 0; i--) {
+        let p = popups[i];
+        p.y += p.vy;
+        p.opacity -= 0.02;
+        if (p.opacity <= 0) popups.splice(i, 1);
+      }
+    }
+
+    // --- RENDER FUNCTIONS ---
+    function render() {
+      ctx.clearRect(0, 0, W, H);
+
+      // 1. SKY & DESERT BACKGROUND
+      let skyGrad = ctx.createLinearGradient(0, 0, 0, 200);
+      skyGrad.addColorStop(0, '#38BDF8');
+      skyGrad.addColorStop(1, '#BAE6FD');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, W, 200);
+
+      // Sun
+      ctx.fillStyle = '#FEF08A';
+      ctx.beginPath();
+      ctx.arc(60, 60, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Fluffy Clouds
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      drawCloud(100, 50, 0.8);
+      drawCloud(270, 70, 0.6);
+
+      // Pyramids (Left)
+      drawPyramid(40, 160, 70, 60, '#F59E0B', '#D97706');
+      drawPyramid(100, 165, 85, 70, '#FBBF24', '#D97706');
+      drawPyramid(170, 170, 60, 50, '#F59E0B', '#B45309');
+
+      // Oasis Castle (Right Background)
+      drawOasisCastle(270, 140);
+
+      // Desert Ground
+      let groundGrad = ctx.createLinearGradient(0, 180, 0, H);
+      groundGrad.addColorStop(0, '#FCD34D');
+      groundGrad.addColorStop(1, '#F59E0B');
+      ctx.fillStyle = groundGrad;
+      ctx.fillRect(0, 180, W, H - 180);
+
+      // Winding Sand Road
+      ctx.beginPath();
+      ctx.moveTo(260, 150);
+      ctx.bezierCurveTo(240, 200, 100, 260, 140, 310);
+      ctx.bezierCurveTo(180, 360, 230, 390, 190, 470);
+      ctx.bezierCurveTo(170, 500, 180, 520, 180, 520);
+      ctx.lineWidth = 44;
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Road Inner Dash Line
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#F59E0B';
+      ctx.setLineDash([8, 8]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left & Right Rock Walls (Ricochet Surfaces)
+      drawRockWall(0, true);
+      drawRockWall(W, false);
+
+      // 2. CARAVAN & OBJECTS
+      const caravanPos = getCaravanPos(caravanProgress);
+
+      // Mirage Wall Field
+      if (isMirageWall) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(caravanPos.x, caravanPos.y, 45, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.3)';
+        ctx.fill();
+        ctx.strokeStyle = '#60A5FA';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Camel Dashers FX
+      for (let cd of camelDashers) {
+        drawCamel(cd.x, cd.y, 1.4, true);
+      }
+
+      // Draw Caravan Leader (Turban Camel + Cart)
+      drawCaravanLeader(caravanPos.x, caravanPos.y);
+
+      // Draw Shield Aura
+      if (isShielded || isFever) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(caravanPos.x, caravanPos.y - 5, 30, 0, Math.PI * 2);
+        ctx.strokeStyle = isFever ? '#EC4899' : '#34D399';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw Enemies
+      for (let e of enemies) {
+        if (e.type === 'fox') drawFoxEnemy(e.x, e.y, e.hp, e.maxHp);
+        else drawCrowEnemy(e.x, e.y);
+      }
+
+      // Draw Projectiles
+      for (let p of projectiles) {
+        ctx.save();
+        ctx.shadowColor = '#FBBF24';
+        ctx.shadowBlur = 10;
+        let projGrad = ctx.createRadialGradient(p.x - 2, p.y - 2, 1, p.x, p.y, p.radius);
+        projGrad.addColorStop(0, '#FFFBEB');
+        projGrad.addColorStop(0.5, '#FACC15');
+        projGrad.addColorStop(1, '#D97706');
+        ctx.fillStyle = projGrad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 3. SLINGSHOT CONTROLLER
+      drawSlingshot();
+
+      // Particles & Popups
+      for (let p of particles) {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.life;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
+
+      for (let pop of popups) {
+        ctx.save();
+        ctx.globalAlpha = pop.opacity;
+        ctx.font = `900 ${Math.round(14 * pop.scale)}px sans-serif`;
+        ctx.fillStyle = pop.color;
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 4;
+        ctx.strokeText(pop.text, pop.x, pop.y);
+        ctx.fillText(pop.text, pop.x, pop.y);
+        ctx.restore();
+      }
+
+      // 4. TOP HUD & BOTTOM BOOSTER PANELS
+      drawTopHUD();
+      drawBottomPanel();
+
+      // 5. OVERLAY SCREENS
+      if (gameState === STATE_TITLE) drawTitleScreen();
+      else if (gameState === STATE_PAUSE) drawPauseScreen();
+      else if (gameState === STATE_CLEAR) drawClearScreen();
+      else if (gameState === STATE_GAMEOVER) drawGameOverScreen();
+      else if (gameState === STATE_SHOP) drawShopScreen();
+    }
+
+    // --- VECTOR ART DRAWING HELPERS ---
+    function drawCloud(x, y, s) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, 15 * s, 0, Math.PI * 2);
+      ctx.arc(x + 12 * s, y - 8 * s, 18 * s, 0, Math.PI * 2);
+      ctx.arc(x + 28 * s, y, 14 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawPyramid(x, y, w, h, c1, c2) {
+      ctx.save();
+      // Main side
+      ctx.fillStyle = c1;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - w / 2, y + h);
+      ctx.lineTo(x + w / 4, y + h);
+      ctx.closePath();
+      ctx.fill();
+      // Shadow side
+      ctx.fillStyle = c2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + w / 4, y + h);
+      ctx.lineTo(x + w / 2, y + h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawOasisCastle(x, y) {
+      ctx.save();
+      // Pool
+      ctx.fillStyle = '#14B8A6';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 35, 45, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Castle Wall
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillRect(x - 30, y, 60, 30);
+      ctx.strokeStyle = '#92400E';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - 30, y, 60, 30);
+
+      // Towers & Domes
+      ctx.fillRect(x - 35, y - 15, 16, 45);
+      ctx.strokeRect(x - 35, y - 15, 16, 45);
+      ctx.fillRect(x + 19, y - 15, 16, 45);
+      ctx.strokeRect(x + 19, y - 15, 16, 45);
+
+      // Domes (Pink/Gold)
+      ctx.fillStyle = '#EC4899';
+      ctx.beginPath();
+      ctx.arc(x - 27, y - 15, 10, Math.PI, 0);
+      ctx.arc(x + 27, y - 15, 10, Math.PI, 0);
+      ctx.fill();
+
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(x, y, 14, Math.PI, 0);
+      ctx.fill();
+
+      // Gate Door
+      ctx.fillStyle = '#78350F';
+      ctx.beginPath();
+      ctx.arc(x, y + 30, 8, Math.PI, 0);
+      ctx.fillRect(x - 8, y + 22, 16, 8);
+      ctx.fill();
+
+      // Palm Trees
+      drawPalmTree(x - 45, y + 20);
+      drawPalmTree(x + 45, y + 20);
+
+      ctx.restore();
+    }
+
+    function drawPalmTree(x, y) {
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x - 5, y - 15, x - 2, y - 25);
+      ctx.stroke();
+
+      ctx.fillStyle = '#10B981';
+      for (let i = 0; i < 5; i++) {
+        let a = (i * Math.PI * 2) / 5;
+        ctx.beginPath();
+        ctx.ellipse(x - 2 + Math.cos(a) * 8, y - 25 + Math.sin(a) * 5, 8, 3, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawRockWall(xPos, isLeft) {
+      ctx.save();
+      ctx.fillStyle = '#92400E';
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+
+      if (isLeft) {
+        ctx.moveTo(0, 100);
+        ctx.lineTo(25, 120);
+        ctx.lineTo(18, 200);
+        ctx.lineTo(28, 320);
+        ctx.lineTo(15, 420);
+        ctx.lineTo(25, 530);
+        ctx.lineTo(0, 530);
+      } else {
+        ctx.moveTo(W, 100);
+        ctx.lineTo(W - 25, 120);
+        ctx.lineTo(W - 18, 200);
+        ctx.lineTo(W - 28, 320);
+        ctx.lineTo(W - 15, 420);
+        ctx.lineTo(W - 25, 530);
+        ctx.lineTo(W, 530);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Rock Highlights
+      ctx.fillStyle = '#B45309';
+      if (isLeft) ctx.fillRect(0, 150, 12, 80);
+      else ctx.fillRect(W - 12, 280, 12, 90);
+
+      ctx.restore();
+    }
+
+    function drawCaravanLeader(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Bobbing animation
+      let bob = Math.sin(animFrame * 0.1) * 2;
+
+      // 1. Treasure Cart Behind
+      ctx.fillStyle = '#78350F';
+      ctx.fillRect(-32, -10 + bob, 22, 16);
+      ctx.fillStyle = '#B45309';
+      ctx.fillRect(-30, -18 + bob, 18, 10);
+      // Gold in cart
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(-24, -18 + bob, 3, 0, Math.PI * 2);
+      ctx.arc(-18, -20 + bob, 4, 0, Math.PI * 2);
+      ctx.arc(-14, -17 + bob, 3, 0, Math.PI * 2);
+      ctx.fill();
+      // Wheel
+      ctx.fillStyle = '#451A03';
+      ctx.beginPath();
+      ctx.arc(-21, +6 + bob, 7, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 2. Turban Camel
+      drawCamel(0, bob, 1.0, false);
+
+      ctx.restore();
+    }
+
+    function drawCamel(cx, cy, scale = 1.0, isDash = false) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+
+      // Body
+      ctx.fillStyle = '#D97706';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 16, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Hump
+      ctx.beginPath();
+      ctx.arc(-4, -10, 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Head & Neck
+      ctx.beginPath();
+      ctx.ellipse(12, -14, 9, 7, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Snout
+      ctx.fillStyle = '#FDE68A';
+      ctx.beginPath();
+      ctx.arc(17, -13, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eye
+      ctx.fillStyle = '#000';
+      ctx.beginPath();
+      ctx.arc(13, -16, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cute Colorful Turban!
+      if (!isDash) {
+        ctx.fillStyle = '#EC4899';
+        ctx.beginPath();
+        ctx.ellipse(11, -21, 10, 7, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#06B6D4';
+        ctx.beginPath();
+        ctx.ellipse(11, -21, 10, 3, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+        // Feather
+        ctx.fillStyle = '#A855F7';
+        ctx.beginPath();
+        ctx.moveTo(11, -26);
+        ctx.quadraticCurveTo(5, -34, 8, -36);
+        ctx.quadraticCurveTo(14, -32, 11, -26);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function drawFoxEnemy(x, y, hp, maxHp) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      let bounce = Math.abs(Math.sin(animFrame * 0.15)) * 4;
+
+      // Body
+      ctx.fillStyle = '#EA580C';
+      ctx.beginPath();
+      ctx.arc(0, -bounce, 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ears
+      ctx.fillStyle = '#9A3412';
+      ctx.beginPath();
+      ctx.moveTo(-10, -10 - bounce);
+      ctx.lineTo(-15, -22 - bounce);
+      ctx.lineTo(-4, -14 - bounce);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(10, -10 - bounce);
+      ctx.lineTo(15, -22 - bounce);
+      ctx.lineTo(4, -14 - bounce);
+      ctx.fill();
+
+      // Black Eye Mask (Thief)
+      ctx.fillStyle = '#1F2937';
+      ctx.beginPath();
+      ctx.ellipse(0, -4 - bounce, 11, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // White Eyes inside mask
+      ctx.fillStyle = '#FFF';
+      ctx.beginPath();
+      ctx.arc(-4, -4 - bounce, 2, 0, Math.PI * 2);
+      ctx.arc(4, -4 - bounce, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tail
+      ctx.fillStyle = '#EA580C';
+      ctx.beginPath();
+      ctx.ellipse(-14, 6 - bounce, 8, 4, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // HP Bar if maxHp > 1
+      if (maxHp > 1) {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(-12, -26 - bounce, 24, 4);
+        ctx.fillStyle = '#EF4444';
+        ctx.fillRect(-12, -26 - bounce, (hp / maxHp) * 24, 4);
+      }
+
+      ctx.restore();
+    }
+
+    function drawCrowEnemy(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      let flap = Math.sin(animFrame * 0.3) * 6;
+
+      // Wings
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-18, -10 + flap);
+      ctx.lineTo(-10, 8);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(18, -10 + flap);
+      ctx.lineTo(10, 8);
+      ctx.fill();
+
+      // Body
+      ctx.fillStyle = '#1F2937';
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Red Scarf
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(-6, 6, 12, 4);
+
+      // Beak
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(10, 3);
+      ctx.lineTo(0, 6);
+      ctx.fill();
+
+      // Eye
+      ctx.fillStyle = '#EF4444';
+      ctx.beginPath();
+      ctx.arc(-2, -3, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawSlingshot() {
+      let base = slingCenter;
+
+      // Base Stand
+      ctx.fillStyle = '#0F766E';
+      ctx.beginPath();
+      ctx.arc(base.x, base.y + 10, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Y Wood Post
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y + 15);
+      ctx.lineTo(base.x, base.y - 5);
+      ctx.lineTo(base.x - 16, base.y - 25);
+      ctx.moveTo(base.x, base.y - 5);
+      ctx.lineTo(base.x + 16, base.y - 25);
+      ctx.stroke();
+
+      // Dotted Aim Line if Dragging
+      if (isDragging) {
+        let dx = base.x - dragPos.x;
+        let dy = base.y - dragPos.y;
+        ctx.save();
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(base.x, base.y - 15);
+
+        // Raycast bounce trajectory simulation
+        let currX = base.x;
+        let currY = base.y - 15;
+        let vx = dx * 0.28;
+        let vy = dy * 0.28;
+
+        for (let step = 0; step < 30; step++) {
+          currX += vx;
+          currY += vy;
+          if (currX <= 25 || currX >= 335) vx = -vx;
+          ctx.lineTo(currX, currY);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Rubber Band (Back)
+      ctx.strokeStyle = '#1F2937';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(base.x - 16, base.y - 25);
+      ctx.lineTo(dragPos.x, dragPos.y);
+      ctx.stroke();
+
+      // Glowing Ball in Sling
+      ctx.save();
+      ctx.shadowColor = '#FACC15';
+      ctx.shadowBlur = isDragging ? 12 : 4;
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(dragPos.x, dragPos.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Rubber Band (Front)
+      ctx.beginPath();
+      ctx.moveTo(dragPos.x, dragPos.y);
+      ctx.lineTo(base.x + 16, base.y - 25);
+      ctx.stroke();
+    }
+
+    function drawTopHUD() {
+      // 1. Stage Left Ribbon Badge
+      ctx.save();
+      // Ribbon Tail
+      ctx.fillStyle = '#F97316';
+      ctx.beginPath();
+      ctx.moveTo(12, 0);
+      ctx.lineTo(78, 0);
+      ctx.lineTo(78, 85);
+      ctx.lineTo(45, 68);
+      ctx.lineTo(12, 85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Inner Teal Ribbon Banner
+      ctx.fillStyle = '#0F766E';
+      ctx.fillRect(18, 0, 54, 55);
+
+      // Ribbon Text
+      ctx.fillStyle = '#FBBF24';
+      ctx.font = '900 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('STAGE', 45, 20);
+      ctx.font = '900 24px sans-serif';
+      ctx.fillText(stage, 45, 45);
+      ctx.restore();
+
+      // 2. Score & Coin Header Bar
+      ctx.save();
+      drawRoundedRect(92, 10, 256, 32, 10, '#0F766E', '#FBBF24', 2.5);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 13px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('SCORE:', 102, 31);
+
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 16px sans-serif';
+      ctx.fillText(score.toLocaleString(), 160, 31);
+
+      // Coin Icon
+      ctx.beginPath();
+      ctx.arc(285, 26, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#F59E0B';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFBEB';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 11px sans-serif';
+      ctx.fillText('$', 282, 30);
+
+      ctx.font = '900 14px sans-serif';
+      ctx.fillStyle = '#FFF';
+      ctx.fillText(`x${coins}`, 298, 31);
+      ctx.restore();
+
+      // 3. CARAVAN Progress Bar
+      ctx.save();
+      drawRoundedRect(92, 46, 256, 20, 8, '#0F766E', '#FBBF24', 2);
+      // Fill
+      let cW = Math.max(caravanProgress * 252, 4);
+      let cGrad = ctx.createLinearGradient(94, 0, 94 + cW, 0);
+      cGrad.addColorStop(0, '#F59E0B');
+      cGrad.addColorStop(1, '#10B981');
+      drawRoundedRect(94, 48, cW, 16, 6, cGrad);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('CARAVAN', 100, 61);
+      ctx.textAlign = 'right';
+      ctx.fillText(`LV${stage}`, 340, 61);
+      ctx.restore();
+
+      // 4. FEVER Rainbow Bar
+      ctx.save();
+      drawRoundedRect(92, 70, 256, 20, 8, '#0F766E', '#FBBF24', 2);
+
+      let fW = Math.max(feverGauge * 252, 4);
+      let rGrad = ctx.createLinearGradient(94, 0, 94 + 252, 0);
+      rGrad.addColorStop(0, '#EF4444');
+      rGrad.addColorStop(0.2, '#F59E0B');
+      rGrad.addColorStop(0.4, '#10B981');
+      rGrad.addColorStop(0.6, '#06B6D4');
+      rGrad.addColorStop(0.8, '#3B82F6');
+      rGrad.addColorStop(1, '#EC4899');
+      drawRoundedRect(94, 72, fW, 16, 6, rGrad);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.shadowColor = '#000';
+      ctx.shadowBlur = 4;
+      ctx.fillText('FEVER', 100, 85);
+      ctx.restore();
+
+      // Heart / HP Counter Floating top-left below stage badge
+      ctx.save();
+      for (let i = 0; i < maxHp; i++) {
+        let hX = 20 + i * 20;
+        let hY = 96;
+        ctx.fillStyle = i < caravanHp ? '#EF4444' : '#4B5563';
+        ctx.beginPath();
+        ctx.arc(hX, hY, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawBottomPanel() {
+      ctx.save();
+
+      // Main Bottom Teal Container
+      let panelGrad = ctx.createLinearGradient(0, 525, 0, H);
+      panelGrad.addColorStop(0, '#0F766E');
+      panelGrad.addColorStop(1, '#042F2C');
+      ctx.fillStyle = panelGrad;
+      ctx.fillRect(0, 525, W, H - 525);
+
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, 525);
+      ctx.lineTo(W, 525);
+      ctx.stroke();
+
+      // 3 Main Booster Buttons
+      drawBoosterBtn(95, 575, 'heal', 'Manju Heal', '#EF4444', boosterCosts.heal, boosterCD.heal);
+      drawBoosterBtn(180, 575, 'wall', 'Mirage Wall', '#3B82F6', boosterCosts.wall, boosterCD.wall);
+      drawBoosterBtn(265, 575, 'dash', 'Camel Dash', '#EAB308', boosterCosts.dash, boosterCD.dash);
+
+      // PAUSE & SHOP Corner Buttons
+      drawSmallBtn(28, 595, 'II\nPAUSE');
+      drawSmallBtn(332, 595, 'SHOP');
+
+      ctx.restore();
+    }
+
+    function drawBoosterBtn(x, y, type, label, bgHex, cost, cd) {
+      ctx.save();
+
+      // Outer Circle Frame
+      ctx.beginPath();
+      ctx.arc(x, y - 10, 26, 0, Math.PI * 2);
+      let btnGrad = ctx.createRadialGradient(x - 5, y - 15, 2, x, y - 10, 26);
+      btnGrad.addColorStop(0, '#FFF');
+      btnGrad.addColorStop(0.4, bgHex);
+      btnGrad.addColorStop(1, '#000');
+      ctx.fillStyle = btnGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Icon Drawing
+      if (type === 'heal') {
+        // Steamed Bun Icon
+        ctx.fillStyle = '#FFFBEB';
+        ctx.beginPath();
+        ctx.arc(x, y - 8, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#D97706';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (type === 'wall') {
+        // Shield Icon
+        ctx.fillStyle = '#60A5FA';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 20);
+        ctx.lineTo(x + 10, y - 15);
+        ctx.lineTo(x + 8, y - 2);
+        ctx.lineTo(x, y + 4);
+        ctx.lineTo(x - 8, y - 2);
+        ctx.lineTo(x - 10, y - 15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#FFF';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (type === 'dash') {
+        // Camel Head Silhouette
+        ctx.fillStyle = '#78350F';
+        ctx.beginPath();
+        ctx.arc(x, y - 10, 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Cooldown Overlay
+      if (cd > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 10);
+        ctx.arc(x, y - 10, 26, -Math.PI / 2, -Math.PI / 2 + (cd / 180) * Math.PI * 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Label Text Below
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x, y + 26);
+
+      // Cost Tag
+      ctx.fillStyle = coins >= cost ? '#FACC15' : '#9CA3AF';
+      ctx.font = '900 9px sans-serif';
+      ctx.fillText(`$${cost}`, x, y + 37);
+
+      ctx.restore();
+    }
+
+    function drawSmallBtn(x, y, label) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, 18, 0, Math.PI * 2);
+      ctx.fillStyle = '#0D9488';
+      ctx.fill();
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x, y + 3);
+      ctx.restore();
+    }
+
+    function drawRoundedRect(x, y, w, h, r, fill, stroke, strokeWidth) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = strokeWidth || 1;
+        ctx.stroke();
+      }
+    }
+
+    // --- OVERLAY SCREENS ---
+    function drawTitleScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      // Title Banner
+      drawRoundedRect(30, 160, 300, 130, 16, '#0F766E', '#FBBF24', 4);
+
+      ctx.fillStyle = '#F97316';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText('〜 砂漠のキャラバン隊 〜', 180, 195);
+
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 24px sans-serif';
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 4;
+      ctx.strokeText('まるっと防衛！', 180, 235);
+      ctx.fillText('まるっと防衛！', 180, 235);
+
+      // Start Button
+      drawRoundedRect(80, 340, 200, 55, 25, '#10B981', '#FFF', 3);
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 22px sans-serif';
+      ctx.fillText('START GAME', 180, 375);
+
+      // High Score
+      ctx.fillStyle = '#FDE68A';
+      ctx.font = '900 15px sans-serif';
+      ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 440);
+
+      ctx.font = '900 12px sans-serif';
+      ctx.fillStyle = '#9CA3AF';
+      ctx.fillText('画面をタップしてスタート', 180, 480);
+
+      ctx.restore();
+    }
+
+    function drawPauseScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 32px sans-serif';
+      ctx.fillText('PAUSED', 180, 280);
+
+      drawRoundedRect(100, 330, 160, 45, 20, '#0F766E', '#FBBF24', 2);
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText('RESUME', 180, 358);
+      ctx.restore();
+    }
+
+    function drawClearScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      drawRoundedRect(40, 180, 280, 220, 16, '#0F766E', '#FBBF24', 4);
+
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 28px sans-serif';
+      ctx.fillText('STAGE CLEAR!', 180, 230);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 16px sans-serif';
+      ctx.fillText(`SCORE: ${score.toLocaleString()}`, 180, 275);
+      ctx.fillText(`COINS: +50`, 180, 305);
+
+      drawRoundedRect(80, 330, 200, 45, 20, '#10B981', '#FFF', 3);
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText('NEXT STAGE', 180, 358);
+
+      ctx.restore();
+    }
+
+    function drawGameOverScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      drawRoundedRect(40, 180, 280, 220, 16, '#7F1D1D', '#EF4444', 4);
+
+      ctx.fillStyle = '#EF4444';
+      ctx.font = '900 30px sans-serif';
+      ctx.fillText('GAME OVER', 180, 230);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 16px sans-serif';
+      ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, 180, 275);
+      ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 305);
+
+      drawRoundedRect(80, 330, 200, 45, 20, '#DC2626', '#FFF', 3);
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText('RETRY', 180, 358);
+
+      ctx.restore();
+    }
+
+    function drawShopScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      drawRoundedRect(30, 140, 300, 320, 16, '#0F766E', '#FBBF24', 4);
+
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 24px sans-serif';
+      ctx.fillText('BOOSTER SHOP', 180, 180);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '900 14px sans-serif';
+      ctx.fillText(`YOUR COINS: $${coins}`, 180, 210);
+
+      // Item 1
+      drawRoundedRect(50, 230, 260, 50, 10, '#134E4A', '#FBBF24', 1.5);
+      ctx.textAlign = 'left';
+      ctx.fillText('Manju Heal (+1 HP)', 65, 260);
+      ctx.textAlign = 'right';
+      ctx.fillText('$30', 295, 260);
+
+      // Item 2
+      drawRoundedRect(50, 290, 260, 50, 10, '#134E4A', '#FBBF24', 1.5);
+      ctx.textAlign = 'left';
+      ctx.fillText('Mirage Wall (5s Defense)', 65, 320);
+      ctx.textAlign = 'right';
+      ctx.fillText('$40', 295, 320);
+
+      // Item 3
+      drawRoundedRect(50, 350, 260, 50, 10, '#134E4A', '#FBBF24', 1.5);
+      ctx.textAlign = 'left';
+      ctx.fillText('Camel Dash (Screen Wipe)', 65, 380);
+      ctx.textAlign = 'right';
+      ctx.fillText('$50', 295, 380);
+
+      // Close Button
+      drawRoundedRect(120, 415, 120, 35, 15, '#EF4444', '#FFF', 2);
+      ctx.textAlign = 'center';
+      ctx.fillText('CLOSE', 180, 437);
+
+      ctx.restore();
+    }
+
+    // --- MAIN LOOP ---
+    function loop() {
+      update();
+      render();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
