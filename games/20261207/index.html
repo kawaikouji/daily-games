@@ -1,0 +1,1487 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ころころ！雪だるま大作戦</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0c192c;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial Rounded MT Bold', sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 480px;
+      max-height: 853px;
+      aspect-ratio: 9 / 16;
+      box-shadow: 0 0 30px rgba(0, 0, 0, 0.8);
+      background: #38BDF8;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-container">
+  <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+// --- AUDIO SYSTEM (Web Audio API) ---
+class SoundController {
+  constructor() {
+    this.ctx = null;
+    this.isMuted = false;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playPop() {
+    if (!this.ctx || this.isMuted) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(400, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(800, this.ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.08);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.08);
+  }
+  playChime() {
+    if (!this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    [1046.5, 1318.5, 1567.98].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.04);
+      gain.gain.setValueAtTime(0.25, now + idx * 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + idx * 0.04 + 0.15);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + idx * 0.04);
+      osc.stop(now + idx * 0.04 + 0.15);
+    });
+  }
+  playHit() {
+    if (!this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(40, now + 0.2);
+    gain.gain.setValueAtTime(0.4, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+  playSizeUp() {
+    if (!this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.06);
+      gain.gain.setValueAtTime(0.3, now + i * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + i * 0.06 + 0.2);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + i * 0.06);
+      osc.stop(now + i * 0.06 + 0.2);
+    });
+  }
+  playFever() {
+    if (!this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(440, now);
+    osc.frequency.exponentialRampToValueAtTime(1760, now + 0.4);
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+  playBooster() {
+    if (!this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, now);
+    osc.frequency.linearRampToValueAtTime(900, now + 0.25);
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+}
+
+const sounds = new SoundController();
+
+// --- GAME CONFIG & STATE ---
+const CANVAS_WIDTH = 360;
+const CANVAS_HEIGHT = 640;
+
+const SIZE_LEVELS = [
+  { level: 1, req: 0, mult: 1.0, radius: 22 },
+  { level: 2, req: 30, mult: 1.5, radius: 27 },
+  { level: 3, req: 70, mult: 2.0, radius: 33 },
+  { level: 4, req: 120, mult: 2.5, radius: 40 },
+  { level: 5, req: 180, mult: 3.5, radius: 48 }
+];
+
+let gameState = 'TITLE'; // TITLE, PLAYING, PAUSED, SHOP, STAGE_CLEAR, GAME_OVER
+let stage = 1;
+let score = 27400;
+let coins = 190;
+let highScore = parseInt(localStorage.getItem('snowman_highscore') || '35000');
+let distance = 0; // 0 to 100%
+
+let player = {
+  x: 180,
+  y: 440,
+  targetX: 180,
+  sizeLevel: 3,
+  sizeProgress: 45, // percentage for current level UI bar
+  feverGauge: 85,   // 0 to 100
+  isFever: false,
+  feverTimer: 0,
+  snowBoostTimer: 0,
+  iceShieldTimer: 0,
+  invulnerableTimer: 0,
+  rollAngle: 0
+};
+
+// Boosters cost / state
+const boosters = {
+  snowBoost: { cost: 50, cd: 0 },
+  iceShield: { cost: 80, cd: 0 },
+  avalanche: { cost: 100, cd: 0 }
+};
+
+let entities = [];
+let particles = [];
+let popups = [];
+let scenery = [];
+
+let touchStartX = 0;
+let isDragging = false;
+
+// --- CANVAS SETUP ---
+const container = document.getElementById('game-container');
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let dpr = window.devicePixelRatio || 1;
+
+function resizeCanvas() {
+  const rect = container.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.scale(dpr * (rect.width / CANVAS_WIDTH), dpr * (rect.height / CANVAS_HEIGHT));
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// --- SCENERY GENERATION ---
+function initScenery() {
+  scenery = [];
+  // Background houses & trees positioning along curved track
+  for (let i = 0; i < 8; i++) {
+    scenery.push({
+      y: i * 90 - 50,
+      side: i % 2 === 0 ? 'left' : 'right',
+      type: i % 3 === 0 ? 'house' : 'tree',
+      offset: 30 + Math.random() * 20
+    });
+  }
+}
+initScenery();
+
+// --- POPUP SYSTEM ---
+function spawnPopup(text, subtext = '', type = 'sizeup') {
+  popups.push({
+    text,
+    subtext,
+    type,
+    x: 230,
+    y: 330,
+    scale: 0.2,
+    alpha: 1,
+    life: 1.2
+  });
+}
+
+function spawnParticle(x, y, color, speed = 2, size = 4) {
+  const angle = Math.random() * Math.PI * 2;
+  particles.push({
+    x, y,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed - 1,
+    color,
+    size: Math.random() * size + 2,
+    alpha: 1,
+    life: 0.8
+  });
+}
+
+// --- CORE GAME ACTIONS ---
+function startGame() {
+  sounds.init();
+  gameState = 'PLAYING';
+  stage = 1;
+  score = 0;
+  distance = 0;
+  player.sizeLevel = 1;
+  player.sizeProgress = 10;
+  player.feverGauge = 0;
+  player.isFever = false;
+  player.snowBoostTimer = 0;
+  player.iceShieldTimer = 0;
+  player.x = 180;
+  player.targetX = 180;
+  entities = [];
+  particles = [];
+  popups = [];
+  initScenery();
+}
+
+function nextStage() {
+  stage++;
+  distance = 0;
+  gameState = 'PLAYING';
+  entities = [];
+  spawnPopup(`STAGE ${stage}`, 'START!', 'clear');
+}
+
+function triggerFeverMode() {
+  player.isFever = true;
+  player.feverTimer = 10.0;
+  player.feverGauge = 100;
+  sounds.playFever();
+  spawnPopup('BRRIZARD!', 'FEVER MODE!', 'fever');
+
+  // Convert current screen obstacles to snowballs
+  entities.forEach(ent => {
+    if (ent.type === 'fire' || ent.type === 'stump') {
+      ent.type = 'snowball';
+    }
+  });
+}
+
+function activateBooster(type) {
+  sounds.init();
+  if (type === 'snowBoost') {
+    if (coins >= boosters.snowBoost.cost || boosters.snowBoost.cd <= 0) {
+      if (coins >= boosters.snowBoost.cost) coins -= boosters.snowBoost.cost;
+      player.snowBoostTimer = 6.0;
+      sounds.playBooster();
+      spawnPopup('MAGNET!', 'SNOW BOOST', 'boost');
+    }
+  } else if (type === 'iceShield') {
+    if (coins >= boosters.iceShield.cost || boosters.iceShield.cd <= 0) {
+      if (coins >= boosters.iceShield.cost) coins -= boosters.iceShield.cost;
+      player.iceShieldTimer = 6.0;
+      sounds.playBooster();
+      spawnPopup('SHIELD!', 'ICE SHIELD', 'boost');
+    }
+  } else if (type === 'avalanche') {
+    if (coins >= boosters.avalanche.cost || boosters.avalanche.cd <= 0) {
+      if (coins >= boosters.avalanche.cost) coins -= boosters.avalanche.cost;
+      sounds.playBooster();
+      spawnPopup('AVALANCHE!', 'CLEAR ALL!', 'boost');
+      // Wipe obstacles and rain items
+      entities.forEach(ent => {
+        if (ent.type === 'fire' || ent.type === 'stump') {
+          ent.type = 'crystal';
+        }
+      });
+      for (let i = 0; i < 10; i++) {
+        entities.push({
+          x: 60 + Math.random() * 240,
+          y: -100 - i * 40,
+          type: Math.random() > 0.4 ? 'snowball' : 'crystal',
+          speed: 4
+        });
+      }
+    }
+  }
+}
+
+function addSizeProgress(amount) {
+  player.sizeProgress += amount;
+  if (player.sizeProgress >= 100) {
+    if (player.sizeLevel < 5) {
+      player.sizeLevel++;
+      player.sizeProgress = 0;
+      sounds.playSizeUp();
+      spawnPopup(`SIZE UP!`, `LV.${player.sizeLevel}`, 'sizeup');
+    } else {
+      player.sizeProgress = 100;
+    }
+  }
+  // Fill FEVER gauge
+  if (!player.isFever) {
+    player.feverGauge += amount * 0.5;
+    if (player.feverGauge >= 100) {
+      triggerFeverMode();
+    }
+  }
+}
+
+function handleObstacleHit() {
+  if (player.isFever || player.iceShieldTimer > 0 || player.invulnerableTimer > 0) {
+    sounds.playHit();
+    return;
+  }
+  sounds.playHit();
+  player.invulnerableTimer = 1.2;
+  if (player.sizeLevel > 1) {
+    player.sizeLevel--;
+    player.sizeProgress = 50;
+    spawnPopup('SIZE DOWN!', `LV.${player.sizeLevel}`, 'hit');
+  } else {
+    // MELTED Game Over
+    gameState = 'GAME_OVER';
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem('snowman_highscore', highScore.toString());
+    }
+  }
+}
+
+// --- ENTITY SPAWNING & UPDATE ---
+function update(dt) {
+  if (gameState !== 'PLAYING') return;
+
+  // Track progress & distance
+  const currentSpeed = 160 + stage * 15 + (player.isFever ? 80 : 0);
+  distance += (dt * currentSpeed) / 120;
+  if (distance >= 100) {
+    distance = 100;
+    gameState = 'STAGE_CLEAR';
+    sounds.playChime();
+    score += player.sizeLevel * 1000;
+    return;
+  }
+
+  // Smooth player movement
+  player.x += (player.targetX - player.x) * 0.2;
+  player.rollAngle += dt * 5;
+
+  // Timers
+  if (player.isFever) {
+    player.feverTimer -= dt;
+    player.feverGauge = (player.feverTimer / 10.0) * 100;
+    if (player.feverTimer <= 0) {
+      player.isFever = false;
+      player.feverGauge = 0;
+    }
+  }
+  if (player.snowBoostTimer > 0) player.snowBoostTimer -= dt;
+  if (player.iceShieldTimer > 0) player.iceShieldTimer -= dt;
+  if (player.invulnerableTimer > 0) player.invulnerableTimer -= dt;
+
+  // Scenery scroll
+  scenery.forEach(item => {
+    item.y += dt * currentSpeed * 0.6;
+    if (item.y > CANVAS_HEIGHT + 60) {
+      item.y = -80;
+      item.side = Math.random() > 0.5 ? 'left' : 'right';
+      item.type = Math.random() > 0.35 ? 'tree' : 'house';
+    }
+  });
+
+  // Entity Spawning
+  if (Math.random() < 0.04 + stage * 0.005) {
+    const types = ['snowball', 'snowball', 'crystal', 'coin', 'fire', 'stump'];
+    const weights = player.isFever ? [0.4, 0.4, 0.2, 0, 0, 0] : [0.3, 0.25, 0.15, 0.1, 0.1, 0.1];
+    let r = Math.random();
+    let selectedType = 'snowball';
+    let sum = 0;
+    for (let i = 0; i < types.length; i++) {
+      sum += weights[i];
+      if (r <= sum) {
+        selectedType = types[i];
+        break;
+      }
+    }
+    // Spawn across winding road width (80 to 280)
+    entities.push({
+      x: 80 + Math.random() * 200,
+      y: -30,
+      type: selectedType,
+      size: selectedType === 'fire' || selectedType === 'stump' ? 24 : 16
+    });
+  }
+
+  // Update Entities
+  const playerRadius = SIZE_LEVELS[player.sizeLevel - 1].radius;
+  for (let i = entities.length - 1; i >= 0; i--) {
+    let ent = entities[i];
+    ent.y += dt * currentSpeed;
+
+    // Magnet Effect (Snow Boost)
+    if (player.snowBoostTimer > 0 && (ent.type === 'snowball' || ent.type === 'crystal' || ent.type === 'coin')) {
+      let dx = player.x - ent.x;
+      let dy = player.y - ent.y;
+      ent.x += dx * 0.1;
+      ent.y += dy * 0.1;
+    }
+
+    // Collision Detection
+    let dist = Math.hypot(player.x - ent.x, player.y - ent.y);
+    if (dist < playerRadius + ent.size * 0.8) {
+      if (ent.type === 'snowball') {
+        addSizeProgress(12);
+        score += Math.floor(100 * SIZE_LEVELS[player.sizeLevel - 1].mult * (player.isFever ? 3 : 1));
+        sounds.playPop();
+        for (let k = 0; k < 6; k++) spawnParticle(ent.x, ent.y, '#FFFFFF');
+      } else if (ent.type === 'crystal') {
+        addSizeProgress(25);
+        coins += 2;
+        score += Math.floor(300 * SIZE_LEVELS[player.sizeLevel - 1].mult);
+        sounds.playChime();
+        for (let k = 0; k < 8; k++) spawnParticle(ent.x, ent.y, '#06B6D4');
+      } else if (ent.type === 'coin') {
+        coins += 1;
+        score += 50;
+        sounds.playPop();
+        for (let k = 0; k < 6; k++) spawnParticle(ent.x, ent.y, '#FACC15');
+      } else if (ent.type === 'fire' || ent.type === 'stump') {
+        if (player.isFever) {
+          score += 500;
+          sounds.playPop();
+          for (let k = 0; k < 10; k++) spawnParticle(ent.x, ent.y, '#F97316');
+        } else {
+          handleObstacleHit();
+        }
+      }
+      entities.splice(i, 1);
+      continue;
+    }
+
+    if (ent.y > CANVAS_HEIGHT + 40) {
+      entities.splice(i, 1);
+    }
+  }
+
+  // Snow Trail Particles
+  if (Math.random() < 0.6) {
+    spawnParticle(player.x + (Math.random() - 0.5) * playerRadius, player.y + playerRadius * 0.6, '#FFFFFF', 1, 3);
+  }
+
+  // Update Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    let p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= dt * 2;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update Popups
+  for (let i = popups.length - 1; i >= 0; i--) {
+    let pop = popups[i];
+    pop.life -= dt;
+    if (pop.scale < 1.0) pop.scale += dt * 4;
+    if (pop.life <= 0) popups.splice(i, 1);
+  }
+}
+
+// --- RENDERING ROUTINES ---
+function drawBackground() {
+  // Sky Gradient
+  let skyGrad = ctx.createLinearGradient(0, 0, 0, 200);
+  skyGrad.addColorStop(0, '#38BDF8');
+  skyGrad.addColorStop(1, '#BAE6FD');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, CANVAS_WIDTH, 200);
+
+  // Snow Hills Distant
+  ctx.fillStyle = '#E0F2FE';
+  ctx.beginPath();
+  ctx.arc(60, 220, 160, 0, Math.PI * 2);
+  ctx.arc(300, 230, 180, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Snow Slope Ground
+  let snowGrad = ctx.createLinearGradient(0, 180, 0, CANVAS_HEIGHT);
+  snowGrad.addColorStop(0, '#E0F2FE');
+  snowGrad.addColorStop(1, '#FFFFFF');
+  ctx.fillStyle = snowGrad;
+  ctx.fillRect(0, 180, CANVAS_WIDTH, CANVAS_HEIGHT - 180);
+
+  // Winding Snow Track (S-curve look matching mockup)
+  ctx.strokeStyle = '#BAE6FD';
+  ctx.lineWidth = 140;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(180, 120);
+  ctx.bezierCurveTo(280, 240, 80, 360, 180, 520);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 120;
+  ctx.stroke();
+
+  // Track Side Outlines
+  ctx.strokeStyle = '#93C5FD';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(110, 120);
+  ctx.bezierCurveTo(210, 240, 10, 360, 110, 520);
+  ctx.moveTo(250, 120);
+  ctx.bezierCurveTo(350, 240, 150, 360, 250, 520);
+  ctx.stroke();
+}
+
+function drawScenery() {
+  scenery.forEach(item => {
+    let x = item.side === 'left' ? 35 : 325;
+    let y = item.y;
+
+    if (item.type === 'tree') {
+      // Cute Pine Tree with Face & Snow Roof
+      ctx.fillStyle = '#92400E';
+      ctx.fillRect(x - 6, y + 20, 12, 15);
+
+      // Layers
+      for (let i = 0; i < 3; i++) {
+        let ty = y - i * 14;
+        let tw = 26 - i * 4;
+        ctx.fillStyle = '#16A34A';
+        ctx.beginPath();
+        ctx.moveTo(x, ty - 18);
+        ctx.lineTo(x - tw, ty + 10);
+        ctx.lineTo(x + tw, ty + 10);
+        ctx.closePath();
+        ctx.fill();
+
+        // Snow Cap
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.moveTo(x, ty - 18);
+        ctx.lineTo(x - tw * 0.6, ty - 4);
+        ctx.lineTo(x + tw * 0.6, ty - 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Cute Smile Face on Tree
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.arc(x - 4, y, 1.5, 0, Math.PI * 2);
+      ctx.arc(x + 4, y, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, y + 2, 3, 0, Math.PI);
+      ctx.stroke();
+
+    } else {
+      // Log House
+      ctx.fillStyle = '#92400E';
+      ctx.fillRect(x - 22, y - 10, 44, 30);
+
+      // Roof with Snow
+      ctx.fillStyle = '#78350F';
+      ctx.beginPath();
+      ctx.moveTo(x - 28, y - 10);
+      ctx.lineTo(x, y - 32);
+      ctx.lineTo(x + 28, y - 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // Snow on Roof
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.moveTo(x - 30, y - 10);
+      ctx.lineTo(x, y - 34);
+      ctx.lineTo(x + 30, y - 10);
+      ctx.lineTo(x + 26, y - 4);
+      ctx.lineTo(x - 26, y - 4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Glowing Window
+      ctx.fillStyle = '#FDE047';
+      ctx.fillRect(x - 14, y - 2, 10, 10);
+      ctx.fillStyle = '#78350F';
+      ctx.fillRect(x - 10, y - 2, 2, 10);
+      ctx.fillRect(x - 14, y + 3, 10, 2);
+
+      // Door
+      ctx.fillStyle = '#451A03';
+      ctx.fillRect(x + 4, y + 2, 10, 18);
+    }
+  });
+}
+
+function drawEntities() {
+  entities.forEach(ent => {
+    ctx.save();
+    ctx.translate(ent.x, ent.y);
+
+    if (ent.type === 'snowball') {
+      // Soft Shadow
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.15)';
+      ctx.beginPath();
+      ctx.ellipse(0, 10, 12, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ball
+      let g = ctx.createRadialGradient(-3, -3, 2, 0, 0, 12);
+      g.addColorStop(0, '#FFFFFF');
+      g.addColorStop(1, '#CBD5E1');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+    } else if (ent.type === 'crystal') {
+      // Cyan Crystal Gem
+      ctx.fillStyle = '#06B6D4';
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(10, -2);
+      ctx.lineTo(6, 12);
+      ctx.lineTo(-6, 12);
+      ctx.lineTo(-10, -2);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#67E8F9';
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(5, -2);
+      ctx.lineTo(0, 12);
+      ctx.lineTo(-5, -2);
+      ctx.closePath();
+      ctx.fill();
+
+    } else if (ent.type === 'coin') {
+      // Gold Coin
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#CA8A04';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FEF08A';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('★', 0, 1);
+
+    } else if (ent.type === 'fire') {
+      // Cute Campfire
+      ctx.fillStyle = '#78350F';
+      ctx.fillRect(-12, 6, 24, 6);
+
+      // Flame Gradient
+      let fg = ctx.createRadialGradient(0, 0, 2, 0, 0, 14);
+      fg.addColorStop(0, '#FEF08A');
+      fg.addColorStop(0.5, '#F97316');
+      fg.addColorStop(1, '#EF4444');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.arc(0, -2, 12, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Face on Fire
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.arc(-4, -4, 1.5, 0, Math.PI * 2);
+      ctx.arc(4, -4, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, -2, 3, 0, Math.PI);
+      ctx.stroke();
+
+    } else if (ent.type === 'stump') {
+      // Wooden Stump (Tree trunk)
+      ctx.fillStyle = '#92400E';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 18, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#D97706';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 18, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Rings
+      ctx.strokeStyle = '#B45309';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  });
+}
+
+function drawPlayer() {
+  const r = SIZE_LEVELS[player.sizeLevel - 1].radius;
+  const x = player.x;
+  const y = player.y;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Invulnerable blink
+  if (player.invulnerableTimer > 0 && Math.floor(Date.now() / 100) % 2 === 0) {
+    ctx.globalAlpha = 0.5;
+  }
+
+  // Ground Shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+  ctx.beginPath();
+  ctx.ellipse(0, r * 0.8, r * 1.1, r * 0.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ice Shield Bubble
+  if (player.iceShieldTimer > 0) {
+    ctx.strokeStyle = '#06B6D4';
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.25)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // FEVER Rainbow Aura
+  if (player.isFever) {
+    let rainbowGrad = ctx.createRadialGradient(0, 0, r, 0, 0, r * 1.6);
+    rainbowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
+    rainbowGrad.addColorStop(0.3, 'rgba(250, 204, 21, 0.6)');
+    rainbowGrad.addColorStop(0.7, 'rgba(239, 68, 68, 0.5)');
+    rainbowGrad.addColorStop(1, 'rgba(59, 130, 246, 0)');
+    ctx.fillStyle = rainbowGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // --- SNOWMAN BODY (Bottom Sphere) ---
+  let bodyGrad = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.2, 0, 0, r);
+  bodyGrad.addColorStop(0, '#FFFFFF');
+  bodyGrad.addColorStop(0.85, '#F1F5F9');
+  bodyGrad.addColorStop(1, '#CBD5E1');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.arc(0, r * 0.2, r * 0.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Coal Buttons on Belly
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.arc(0, r * 0.1, r * 0.08, 0, Math.PI * 2);
+  ctx.arc(0, r * 0.4, r * 0.08, 0, Math.PI * 2);
+  ctx.fill();
+
+  // --- SNOWMAN HEAD (Top Sphere) ---
+  const headR = r * 0.58;
+  const headY = -r * 0.45;
+
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.arc(0, headY, headR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Red Striped Scarf
+  ctx.fillStyle = '#EF4444';
+  ctx.beginPath();
+  ctx.ellipse(0, headY + headR * 0.7, headR * 1.1, headR * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Scarf Tail
+  ctx.beginPath();
+  ctx.moveTo(-headR * 0.4, headY + headR * 0.7);
+  ctx.lineTo(-headR * 1.1, headY + headR * 1.5);
+  ctx.lineTo(-headR * 0.6, headY + headR * 1.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Eyes
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.arc(-headR * 0.35, headY - headR * 0.1, headR * 0.12, 0, Math.PI * 2);
+  ctx.arc(headR * 0.35, headY - headR * 0.1, headR * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Blush Cheeks
+  ctx.fillStyle = 'rgba(249, 115, 22, 0.4)';
+  ctx.beginPath();
+  ctx.arc(-headR * 0.55, headY + headR * 0.15, headR * 0.18, 0, Math.PI * 2);
+  ctx.arc(headR * 0.55, headY + headR * 0.15, headR * 0.18, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Carrot Nose (Orange Cone)
+  ctx.fillStyle = '#F97316';
+  ctx.beginPath();
+  ctx.moveTo(0, headY);
+  ctx.lineTo(headR * 0.7, headY + headR * 0.15);
+  ctx.lineTo(0, headY + headR * 0.3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#EA580C';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Red Earmuffs
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(0, headY - headR * 0.2, headR * 1.05, Math.PI * 1.1, Math.PI * 1.9);
+  ctx.stroke();
+
+  // Earmuff Pads
+  ctx.fillStyle = '#EF4444';
+  ctx.beginPath();
+  ctx.arc(-headR * 0.95, headY - headR * 0.1, headR * 0.35, 0, Math.PI * 2);
+  ctx.arc(headR * 0.95, headY - headR * 0.1, headR * 0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.alpha * (p.life / 0.8));
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawPopups() {
+  popups.forEach(pop => {
+    ctx.save();
+    ctx.translate(pop.x, pop.y);
+    ctx.scale(pop.scale, pop.scale);
+
+    // Comic Starburst Badge Background
+    ctx.fillStyle = '#FACC15';
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 5;
+
+    ctx.beginPath();
+    const pts = 12;
+    for (let i = 0; i < pts * 2; i++) {
+      let r = i % 2 === 0 ? 65 : 45;
+      let a = (i / (pts * 2)) * Math.PI * 2;
+      let px = Math.cos(a) * r;
+      let py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Text Inside Pop-up
+    ctx.fillStyle = '#0F172A';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.font = '900 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.strokeText(pop.text, 0, -10);
+    ctx.fillText(pop.text, 0, -10);
+
+    ctx.font = '900 24px sans-serif';
+    ctx.fillStyle = '#EF4444';
+    ctx.strokeText(pop.subtext, 0, 16);
+    ctx.fillText(pop.subtext, 0, 16);
+
+    ctx.restore();
+  });
+}
+
+// --- TOP HUD & BOTTOM BOOSTER PANELS (Faithfully Matching Mockup) ---
+function drawHUD() {
+  // --- TOP RIBBON HUD ---
+  // Top Banner Blue Gradient with Ribbon Tails
+  let ribbonGrad = ctx.createLinearGradient(0, 10, 0, 50);
+  ribbonGrad.addColorStop(0, '#0284C7');
+  ribbonGrad.addColorStop(1, '#38BDF8');
+
+  // Blue Ribbon Shape
+  ctx.fillStyle = ribbonGrad;
+  ctx.strokeStyle = '#FBBF24'; // Gold Border
+  ctx.lineWidth = 3.5;
+
+  ctx.beginPath();
+  ctx.moveTo(15, 20);
+  ctx.lineTo(345, 20);
+  ctx.quadraticCurveTo(355, 35, 345, 50);
+  ctx.lineTo(15, 50);
+  ctx.quadraticCurveTo(5, 35, 15, 20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Left Stage Capsule Badge
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.beginPath();
+  ctx.roundRect(22, 24, 85, 22, 11);
+  ctx.fill();
+
+  ctx.font = '900 13px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`STAGE ${stage}`, 64, 35);
+
+  // Center Score
+  ctx.font = '900 22px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 4;
+  ctx.strokeText(score.toLocaleString(), 180, 35);
+  ctx.fillText(score.toLocaleString(), 180, 35);
+
+  // Right Coins Counter
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.beginPath();
+  ctx.roundRect(255, 24, 80, 22, 11);
+  ctx.fill();
+
+  // Gold Coin Icon
+  ctx.fillStyle = '#FACC15';
+  ctx.beginPath();
+  ctx.arc(268, 35, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillStyle = '#FACC15';
+  ctx.textAlign = 'left';
+  ctx.fillText(`x${coins}`, 280, 35);
+
+  // --- SIZE PROGRESS GAUGE (Below Ribbon) ---
+  const barX = 75;
+  const barY = 62;
+  const barW = 210;
+  const barH = 18;
+
+  // Track Background
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 9);
+  ctx.fill();
+
+  // Fill Gradient (Yellow/Orange)
+  let fillW = (player.sizeProgress / 100) * (barW - 4);
+  if (fillW > 0) {
+    let sizeGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    sizeGrad.addColorStop(0, '#FACC15');
+    sizeGrad.addColorStop(1, '#FB923C');
+    ctx.fillStyle = sizeGrad;
+    ctx.beginPath();
+    ctx.roundRect(barX + 2, barY + 2, fillW, barH - 4, 7);
+    ctx.fill();
+  }
+
+  // Left Snowball Icon on Bar
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(barX + 6, barY + barH / 2, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Right Level Text
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'right';
+  ctx.fillText(`LV.${player.sizeLevel}`, barX + barW + 35, barY + barH / 2);
+
+  // --- RAINBOW FEVER GAUGE (Below Size Gauge) ---
+  const fX = 75;
+  const fY = 88;
+  const fW = 210;
+  const fH = 22;
+
+  // FEVER Track Container
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.roundRect(fX, fY, fW, fH, 11);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Animated Rainbow Bar Fill
+  let feverFillW = (player.feverGauge / 100) * (fW - 4);
+  if (feverFillW > 0) {
+    let rainbowGrad = ctx.createLinearGradient(fX, 0, fX + fW, 0);
+    rainbowGrad.addColorStop(0, '#EF4444');
+    rainbowGrad.addColorStop(0.2, '#F97316');
+    rainbowGrad.addColorStop(0.4, '#FACC15');
+    rainbowGrad.addColorStop(0.6, '#22C55E');
+    rainbowGrad.addColorStop(0.8, '#3B82F6');
+    rainbowGrad.addColorStop(1, '#A855F7');
+    ctx.fillStyle = rainbowGrad;
+    ctx.beginPath();
+    ctx.roundRect(fX + 2, fY + 2, feverFillW, fH - 4, 9);
+    ctx.fill();
+  }
+
+  // "FEVER" Text
+  ctx.font = '900 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 3;
+  ctx.strokeText('FEVER', fX + fW / 2, fY + fH / 2);
+  ctx.fillText('FEVER', fX + fW / 2, fY + fH / 2);
+
+  // Sparkles on FEVER bar when high
+  if (player.feverGauge > 70) {
+    ctx.fillStyle = '#FFFFFF';
+    let sx = fX + Math.random() * fW;
+    let sy = fY + Math.random() * fH;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // --- BOTTOM CONTROL PANEL (Exact Replica of Mockup) ---
+  const panelY = 520;
+  const panelH = 120;
+
+  // Dark Navy Container Panel with Curved Gold Outline
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.roundRect(10, panelY, 340, panelH, 32);
+  ctx.fill();
+  ctx.strokeStyle = '#FBBF24';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  // Booster Buttons Config: [X, Color, Title, IconType]
+  const btnList = [
+    { id: 'snowBoost', x: 80, color: '#38BDF8', label: 'Snow Boost', icon: 'cloud' },
+    { id: 'iceShield', x: 180, color: '#06B6D4', label: 'Ice Shield', icon: 'shield' },
+    { id: 'avalanche', x: 280, color: '#FACC15', label: 'Avalanche', icon: 'snowflake' }
+  ];
+
+  btnList.forEach(btn => {
+    let by = panelY + 48;
+    let radius = 30;
+
+    // Outer Circle Ring
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(btn.x, by, radius + 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Main Colored Button Base
+    ctx.fillStyle = btn.color;
+    ctx.beginPath();
+    ctx.arc(btn.x, by, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Button Highlight Glow
+    let btnHighlight = ctx.createRadialGradient(btn.x - 8, by - 8, 2, btn.x, by, radius);
+    btnHighlight.addColorStop(0, 'rgba(255,255,255,0.6)');
+    btnHighlight.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = btnHighlight;
+    ctx.beginPath();
+    ctx.arc(btn.x, by, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Render Icons
+    ctx.save();
+    ctx.translate(btn.x, by);
+    if (btn.icon === 'cloud') {
+      // Wind/Cloud Icon
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(-6, 2, 7, 0, Math.PI * 2);
+      ctx.arc(4, -4, 9, 0, Math.PI * 2);
+      ctx.arc(10, 3, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (btn.icon === 'shield') {
+      // Ice Shield Icon
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(12, -6);
+      ctx.lineTo(10, 8);
+      ctx.lineTo(0, 15);
+      ctx.lineTo(-10, 8);
+      ctx.lineTo(-12, -6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#06B6D4';
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(8, -4);
+      ctx.lineTo(6, 6);
+      ctx.lineTo(0, 11);
+      ctx.lineTo(-6, 6);
+      ctx.lineTo(-8, -4);
+      ctx.closePath();
+      ctx.fill();
+    } else if (btn.icon === 'snowflake') {
+      // Snowflake Icon
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 3.5;
+      for (let a = 0; a < 3; a++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(-13, 0);
+        ctx.lineTo(13, 0);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Button Label Below
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(btn.label, btn.x, by + 34);
+  });
+
+  // Bottom Left PAUSE Gear Icon
+  ctx.fillStyle = '#38BDF8';
+  ctx.beginPath();
+  ctx.arc(32, panelY + 98, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('⚙', 32, panelY + 97);
+
+  // Bottom Right SHOP Cart Icon
+  ctx.fillStyle = '#F87171';
+  ctx.beginPath();
+  ctx.arc(328, panelY + 98, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillText('🛒', 328, panelY + 97);
+}
+
+// --- MENU & MODAL OVERLAYS ---
+function drawTitleScreen() {
+  ctx.fillStyle = 'rgba(12, 25, 44, 0.75)';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  // Title Box Badge
+  ctx.fillStyle = '#FACC15';
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.roundRect(30, 160, 300, 130, 20);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 24px sans-serif';
+  ctx.fillStyle = '#0F172A';
+  ctx.textAlign = 'center';
+  ctx.fillText('ころころ！雪だるま大作戦', 180, 210);
+
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = '#EF4444';
+  ctx.fillText('〜 大雪サイズ進化アドベンチャー 〜', 180, 245);
+
+  // Big Play Button
+  ctx.fillStyle = '#22C55E';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect(80, 370, 200, 60, 30);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 22px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('START GAME', 180, 407);
+
+  // High Score
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillStyle = '#BAE6FD';
+  ctx.fillText(`BEST SCORE: ${highScore.toLocaleString()}`, 180, 470);
+}
+
+function drawStageClearScreen() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.roundRect(40, 180, 280, 240, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 26px sans-serif';
+  ctx.fillStyle = '#0F172A';
+  ctx.textAlign = 'center';
+  ctx.fillText('STAGE CLEAR!', 180, 230);
+
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillStyle = '#78350F';
+  ctx.fillText(`Stage ${stage} Finished!`, 180, 270);
+  ctx.fillText(`Final Size Bonus: +${player.sizeLevel * 1000}`, 180, 300);
+  ctx.fillText(`Total Score: ${score.toLocaleString()}`, 180, 330);
+
+  // Next Stage Button
+  ctx.fillStyle = '#3B82F6';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(90, 350, 180, 50, 25);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 18px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('NEXT STAGE', 180, 382);
+}
+
+function drawGameOverScreen() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  ctx.fillStyle = '#EF4444';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.roundRect(40, 180, 280, 220, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 28px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.fillText('MELTED...', 180, 230);
+
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('雪だるまが溶けてしまった！', 180, 270);
+  ctx.fillText(`Score: ${score.toLocaleString()}`, 180, 305);
+
+  // Retry Button
+  ctx.fillStyle = '#FACC15';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(90, 335, 180, 48, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 18px sans-serif';
+  ctx.fillStyle = '#0F172A';
+  ctx.fillText('RETRY', 180, 365);
+}
+
+// --- MAIN LOOP ---
+let lastTime = performance.now();
+function gameLoop(now) {
+  let dt = (now - lastTime) / 1000;
+  if (dt > 0.1) dt = 0.1;
+  lastTime = now;
+
+  ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  drawBackground();
+  drawScenery();
+  drawEntities();
+  drawPlayer();
+  drawParticles();
+  drawPopups();
+
+  drawHUD();
+
+  if (gameState === 'TITLE') {
+    drawTitleScreen();
+  } else if (gameState === 'STAGE_CLEAR') {
+    drawStageClearScreen();
+  } else if (gameState === 'GAME_OVER') {
+    drawGameOverScreen();
+  } else {
+    update(dt);
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+// --- INPUT HANDLING ---
+function handlePointerDown(e) {
+  const rect = canvas.getBoundingClientRect();
+  const clientX = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+  const clientY = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+
+  const scaleX = CANVAS_WIDTH / rect.width;
+  const scaleY = CANVAS_HEIGHT / rect.height;
+
+  const canvasX = clientX * scaleX;
+  const canvasY = clientY * scaleY;
+
+  if (gameState === 'TITLE') {
+    if (canvasX >= 80 && canvasX <= 280 && canvasY >= 370 && canvasY <= 430) {
+      startGame();
+    }
+    return;
+  }
+
+  if (gameState === 'STAGE_CLEAR') {
+    if (canvasX >= 90 && canvasX <= 270 && canvasY >= 350 && canvasY <= 400) {
+      nextStage();
+    }
+    return;
+  }
+
+  if (gameState === 'GAME_OVER') {
+    if (canvasX >= 90 && canvasX <= 270 && canvasY >= 335 && canvasY <= 383) {
+      startGame();
+    }
+    return;
+  }
+
+  if (gameState === 'PLAYING') {
+    // Check Booster Button Clicks in Bottom Panel (y: 520 to 640)
+    if (canvasY >= 520) {
+      if (Math.hypot(canvasX - 80, canvasY - 568) < 32) {
+        activateBooster('snowBoost');
+        return;
+      }
+      if (Math.hypot(canvasX - 180, canvasY - 568) < 32) {
+        activateBooster('iceShield');
+        return;
+      }
+      if (Math.hypot(canvasX - 280, canvasY - 568) < 32) {
+        activateBooster('avalanche');
+        return;
+      }
+    }
+
+    // Steering player target X
+    isDragging = true;
+    touchStartX = canvasX;
+    player.targetX = Math.max(60, Math.min(300, canvasX));
+  }
+}
+
+function handlePointerMove(e) {
+  if (!isDragging || gameState !== 'PLAYING') return;
+  const rect = canvas.getBoundingClientRect();
+  const clientX = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+  const scaleX = CANVAS_WIDTH / rect.width;
+  const canvasX = clientX * scaleX;
+  player.targetX = Math.max(60, Math.min(300, canvasX));
+}
+
+function handlePointerUp() {
+  isDragging = false;
+}
+
+window.addEventListener('mousedown', handlePointerDown);
+window.addEventListener('mousemove', handlePointerMove);
+window.addEventListener('mouseup', handlePointerUp);
+
+window.addEventListener('touchstart', handlePointerDown, { passive: false });
+window.addEventListener('touchmove', handlePointerMove, { passive: false });
+window.addEventListener('touchend', handlePointerUp);
+
+// Keyboard controls for Desktop
+window.addEventListener('keydown', e => {
+  if (gameState !== 'PLAYING') return;
+  if (e.key === 'ArrowLeft' || e.key === 'a') {
+    player.targetX = Math.max(60, player.targetX - 35);
+  } else if (e.key === 'ArrowRight' || e.key === 'd') {
+    player.targetX = Math.min(300, player.targetX + 35);
+  } else if (e.key === '1') {
+    activateBooster('snowBoost');
+  } else if (e.key === '2') {
+    activateBooster('iceShield');
+  } else if (e.key === '3') {
+    activateBooster('avalanche');
+  }
+});
+</script>
+</body>
+</html>
