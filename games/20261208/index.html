@@ -1,0 +1,1533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ぴょんぴょん！ウマっ子リズムダービー</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0b1329;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 450px;
+      max-height: 800px;
+      aspect-ratio: 9 / 16;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      background: #000;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-container">
+  <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+(() => {
+  // --- CANVAS & SCALING SETUP ---
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const LOGICAL_WIDTH = 360;
+  const LOGICAL_HEIGHT = 640;
+  let dpr = window.devicePixelRatio || 1;
+
+  function resize() {
+    const container = document.getElementById('game-container');
+    const rect = container.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Helper for scale-independent drawing
+  function setupTransform() {
+    const rect = canvas.getBoundingClientRect();
+    const scale = rect.width / LOGICAL_WIDTH;
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+  }
+
+  // --- AUDIO SYNTHESIZER (Web Audio API) ---
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+    }
+    init() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) this.ctx = new AudioCtx();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    }
+    playTone(freq, type = 'sine', duration = 0.1, gainVal = 0.2) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(gainVal, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+      } catch(e){}
+    }
+    playRhythmHit(quality) {
+      this.init();
+      if (quality === 'PERFECT') {
+        this.playTone(523.25, 'triangle', 0.12, 0.3); // C5
+        setTimeout(() => this.playTone(659.25, 'triangle', 0.15, 0.3), 60); // E5
+        setTimeout(() => this.playTone(783.99, 'triangle', 0.2, 0.35), 120); // G5
+      } else if (quality === 'GREAT') {
+        this.playTone(440, 'triangle', 0.1, 0.25);
+        setTimeout(() => this.playTone(554.37, 'triangle', 0.12, 0.25), 60);
+      } else if (quality === 'GOOD') {
+        this.playTone(349.23, 'sine', 0.1, 0.2);
+      } else {
+        this.playTone(180, 'sawtooth', 0.15, 0.15); // Miss
+      }
+    }
+    playCarrot() {
+      this.init();
+      this.playTone(587.33, 'sine', 0.08, 0.25); // D5
+      setTimeout(() => this.playTone(880, 'sine', 0.12, 0.25), 70); // A5
+    }
+    playMud() {
+      this.init();
+      this.playTone(120, 'square', 0.18, 0.2);
+    }
+    playFever() {
+      this.init();
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((n, i) => {
+        setTimeout(() => this.playTone(n, 'triangle', 0.2, 0.3), i * 80);
+      });
+    }
+    playBooster() {
+      this.init();
+      this.playTone(300, 'sine', 0.08, 0.2);
+      setTimeout(() => this.playTone(600, 'sine', 0.15, 0.3), 70);
+    }
+    playWin() {
+      this.init();
+      const fanfare = [523.25, 659.25, 783.99, 1046.5, 880, 1046.5];
+      const times = [0, 120, 240, 360, 500, 650];
+      fanfare.forEach((f, i) => {
+        setTimeout(() => this.playTone(f, 'triangle', 0.25, 0.35), times[i]);
+      });
+    }
+    playGameOver() {
+      this.init();
+      this.playTone(300, 'sawtooth', 0.2, 0.2);
+      setTimeout(() => this.playTone(250, 'sawtooth', 0.2, 0.2), 180);
+      setTimeout(() => this.playTone(200, 'sawtooth', 0.4, 0.2), 360);
+    }
+  }
+  const sound = new SoundEngine();
+
+  // --- GAME STATE & STORAGE ---
+  const STATE_TITLE = 'TITLE';
+  const STATE_PLAYING = 'PLAYING';
+  const STATE_PAUSED = 'PAUSED';
+  const STATE_CLEAR = 'CLEAR';
+  const STATE_GAMEOVER = 'GAMEOVER';
+  const STATE_SHOP = 'SHOP';
+
+  let gameState = STATE_TITLE;
+  let stage = 1;
+  let score = 0;
+  let coins = parseInt(localStorage.getItem('uma_coins') || '210');
+  let highScore = parseInt(localStorage.getItem('uma_highscore') || '32500');
+
+  // Race Mechanics
+  const RACE_DISTANCE = 1000; // meters
+  let distance = 0;
+  let baseSpeed = 16; // m/s equivalent logic speed
+  let currentSpeed = baseSpeed;
+  let stamina = 100; // 0 to 100
+  let feverGauge = 0; // 0 to 100
+  let isFever = false;
+  let feverTimer = 0;
+  let combo = 0;
+  let comboMultiplier = 1.0;
+  let playerLane = 1; // 0, 1, 2, 3
+  let playerX = 180;
+  let targetPlayerX = 180;
+  let playerY = 420;
+  let rank = 1;
+
+  // Boosters State
+  let boostHealCd = 0;
+  let boostSpeedCd = 0;
+  let boostFinalCd = 0;
+  let speedStarTimer = 0;
+  let finalSpurtTimer = 0;
+  let staminaGuardTimer = 0;
+
+  // Lane X coordinates (4 lanes)
+  const LANES = [80, 146, 214, 280];
+
+  // Track Items & Entities
+  let trackItems = []; // { id, lane, type: 'CARROT'|'RING'|'MUD', y, hit: false }
+  let particles = [];
+  let popups = [];
+  let rivals = [];
+
+  function initRivals() {
+    rivals = [
+      { name: 'スペちゃん', color: '#3B82F6', hairColor: '#451A03', lane: 0, dist: 0, offsetSpeed: -0.5, y: 0 },
+      { name: 'テイオー', color: '#EC4899', hairColor: '#B45309', lane: 1, dist: 0, offsetSpeed: -1.2, y: 0 },
+      { name: 'ダスカ', color: '#10B981', hairColor: '#78350F', lane: 2, dist: 0, offsetSpeed: -0.8, y: 0 },
+      { name: 'ゴルシ', color: '#8B5CF6', hairColor: '#F59E0B', lane: 3, dist: 0, offsetSpeed: -1.5, y: 0 }
+    ];
+  }
+
+  function saveStorage() {
+    localStorage.setItem('uma_coins', coins.toString());
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem('uma_highscore', highScore.toString());
+    }
+  }
+
+  function startRace() {
+    distance = 0;
+    stamina = 100;
+    feverGauge = 0;
+    isFever = false;
+    feverTimer = 0;
+    combo = 0;
+    comboMultiplier = 1.0;
+    playerLane = 1;
+    playerX = LANES[1];
+    targetPlayerX = LANES[1];
+    boostHealCd = 0;
+    boostSpeedCd = 0;
+    boostFinalCd = 0;
+    speedStarTimer = 0;
+    finalSpurtTimer = 0;
+    staminaGuardTimer = 0;
+    trackItems = [];
+    particles = [];
+    popups = [];
+    initRivals();
+    gameState = STATE_PLAYING;
+    spawnInitialItems();
+  }
+
+  function spawnInitialItems() {
+    for (let i = 0; i < 6; i++) {
+      spawnTrackItem(-100 - i * 140);
+    }
+  }
+
+  function spawnTrackItem(spawnY = -60) {
+    const lane = Math.floor(Math.random() * 4);
+    const rand = Math.random();
+    let type = 'RING';
+    if (rand < 0.45) type = 'CARROT';
+    else if (rand < 0.75) type = 'RING';
+    else type = 'MUD';
+
+    trackItems.push({
+      id: Math.random(),
+      lane: lane,
+      type: type,
+      y: spawnY,
+      hit: false
+    });
+  }
+
+  // --- RHYTHM HIT LOGIC ---
+  function triggerRhythmCheck() {
+    if (gameState !== STATE_PLAYING) return;
+
+    // Find nearest RING near the target line (playerY = 420)
+    let candidates = trackItems.filter(item => item.type === 'RING' && !item.hit && Math.abs(item.y - playerY) < 65);
+    
+    if (candidates.length > 0) {
+      // Sort by closest distance to playerY
+      candidates.sort((a, b) => Math.abs(a.y - playerY) - Math.abs(b.y - playerY));
+      let item = candidates[0];
+      let diff = Math.abs(item.y - playerY);
+      item.hit = true;
+
+      let quality = 'GOOD';
+      let pts = 50;
+      let feverAdd = 5;
+
+      if (diff < 16) {
+        quality = 'PERFECT';
+        pts = 300;
+        feverAdd = 16;
+      } else if (diff < 35) {
+        quality = 'GREAT';
+        pts = 150;
+        feverAdd = 10;
+      }
+
+      combo++;
+      comboMultiplier = Math.min(3.0, 1.0 + Math.floor(combo / 3) * 0.5);
+      let addScore = Math.floor(pts * comboMultiplier * (isFever ? 3 : 1));
+      score += addScore;
+      addFever(feverAdd);
+      coins += 2;
+
+      sound.playRhythmHit(quality);
+      createPopup(`${quality} STRIDE!\n+${addScore}`, playerX, playerY - 30, quality === 'PERFECT' ? '#FACC15' : '#38BDF8');
+      createSparkles(playerX, playerY, quality === 'PERFECT' ? '#FACC15' : '#38BDF8', 12);
+    } else {
+      // Miss tap
+      combo = 0;
+      comboMultiplier = 1.0;
+      sound.playRhythmHit('MISS');
+      createPopup('MISS!', playerX, playerY - 20, '#EF4444');
+    }
+  }
+
+  function addFever(amt) {
+    if (isFever) return;
+    feverGauge += amt;
+    if (feverGauge >= 100) {
+      feverGauge = 100;
+      startFever();
+    }
+  }
+
+  function startFever() {
+    isFever = true;
+    feverTimer = 10.0; // 10 seconds
+    sound.playFever();
+    createPopup('WINNING FEVER!!', 180, 240, '#F472B6');
+    createSparkles(180, 300, '#FACC15', 30);
+  }
+
+  // --- BOOSTER ACTIONS ---
+  function useBooster(type) {
+    sound.init();
+    if (gameState !== STATE_PLAYING) return;
+
+    if (type === 'HEAL') {
+      if (boostHealCd > 0) return;
+      boostHealCd = 12.0;
+      stamina = Math.min(100, stamina + 50);
+      staminaGuardTimer = 5.0;
+      sound.playBooster();
+      createPopup('STAMINA HEAL!', playerX, playerY - 30, '#FB923C');
+      createSparkles(playerX, playerY, '#FB923C', 18);
+    } else if (type === 'SPEED') {
+      if (boostSpeedCd > 0) return;
+      boostSpeedCd = 14.0;
+      speedStarTimer = 5.0;
+      sound.playBooster();
+      createPopup('SPEED STAR!', playerX, playerY - 30, '#38BDF8');
+      createSparkles(playerX, playerY, '#38BDF8', 20);
+    } else if (type === 'SPURT') {
+      if (boostFinalCd > 0) return;
+      boostFinalCd = 18.0;
+      finalSpurtTimer = 4.0;
+      sound.playBooster();
+      createPopup('FINAL SPURT!!', playerX, playerY - 30, '#FACC15');
+      createSparkles(playerX, playerY, '#FACC15', 25);
+    }
+  }
+
+  // --- POPUPS & PARTICLES ---
+  function createPopup(text, x, y, color) {
+    popups.push({
+      text: text,
+      x: x,
+      y: y,
+      color: color,
+      life: 1.0,
+      scale: 1.4
+    });
+  }
+
+  function createSparkles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      let angle = Math.random() * Math.PI * 2;
+      let spd = 2 + Math.random() * 4;
+      particles.push({
+        x: x,
+        y: y,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd,
+        color: color,
+        size: 3 + Math.random() * 4,
+        life: 1.0
+      });
+    }
+  }
+
+  // --- UPDATE LOOP ---
+  let lastTime = performance.now();
+
+  function update(dt) {
+    if (gameState !== STATE_PLAYING) return;
+
+    // Timers
+    if (boostHealCd > 0) boostHealCd = Math.max(0, boostHealCd - dt);
+    if (boostSpeedCd > 0) boostSpeedCd = Math.max(0, boostSpeedCd - dt);
+    if (boostFinalCd > 0) boostFinalCd = Math.max(0, boostFinalCd - dt);
+    if (staminaGuardTimer > 0) staminaGuardTimer = Math.max(0, staminaGuardTimer - dt);
+
+    if (isFever) {
+      feverTimer -= dt;
+      feverGauge = (feverTimer / 10.0) * 100;
+      if (feverTimer <= 0) {
+        isFever = false;
+        feverGauge = 0;
+      }
+    }
+
+    if (speedStarTimer > 0) {
+      speedStarTimer -= dt;
+      // Auto lane steer towards carrots/rings or away from mud
+      let nearestGood = trackItems.find(i => !i.hit && i.y > 100 && i.y < 380 && (i.type === 'CARROT' || i.type === 'RING'));
+      if (nearestGood) {
+        playerLane = nearestGood.lane;
+      }
+    }
+
+    if (finalSpurtTimer > 0) {
+      finalSpurtTimer -= dt;
+    }
+
+    // Calculate Speed
+    let speedMult = 1.0;
+    if (isFever) speedMult += 0.8;
+    if (speedStarTimer > 0) speedMult += 0.6;
+    if (finalSpurtTimer > 0) speedMult += 1.2;
+
+    // Last 200m Final Stretch Boost
+    if (distance >= 800) {
+      speedMult += 0.3;
+      if (stamina > 0) {
+        // Drain stamina for speed
+        stamina = Math.max(0, stamina - dt * 6);
+        speedMult += 0.4;
+      }
+    }
+
+    currentSpeed = (baseSpeed + stage * 1.5) * speedMult;
+    distance += currentSpeed * dt * 0.85;
+
+    // Stamina Drain
+    if (!isFever && staminaGuardTimer <= 0 && distance < 800) {
+      stamina = Math.max(0, stamina - dt * (2.2 + stage * 0.2));
+    }
+
+    // Stamina Depleted Check
+    if (stamina <= 0 && distance < 800) {
+      sound.playGameOver();
+      gameState = STATE_GAMEOVER;
+      saveStorage();
+      return;
+    }
+
+    // Smooth movement to target lane
+    targetPlayerX = LANES[playerLane];
+    playerX += (targetPlayerX - playerX) * 12 * dt;
+
+    // Update Track Items
+    let itemSpeed = currentSpeed * 12;
+    for (let i = trackItems.length - 1; i >= 0; i--) {
+      let item = trackItems[i];
+      item.y += itemSpeed * dt;
+
+      // Collision Detection with Player
+      if (!item.hit && Math.abs(item.y - playerY) < 28 && item.lane === playerLane) {
+        if (item.type === 'CARROT') {
+          item.hit = true;
+          stamina = Math.min(100, stamina + 22);
+          score += Math.floor(100 * comboMultiplier * (isFever ? 3 : 1));
+          addFever(8);
+          sound.playCarrot();
+          createPopup('STAMINA +22!', playerX, playerY - 30, '#22C55E');
+          createSparkles(playerX, playerY, '#22C55E', 10);
+        } else if (item.type === 'MUD') {
+          item.hit = true;
+          if (!isFever && finalSpurtTimer <= 0) {
+            stamina = Math.max(0, stamina - 12);
+            combo = 0;
+            comboMultiplier = 1.0;
+            sound.playMud();
+            createPopup('MUD SPLASH! -12', playerX, playerY - 20, '#78350F');
+            createSparkles(playerX, playerY, '#78350F', 8);
+          } else {
+            // Invincible splash!
+            createPopup('CRUSH!', playerX, playerY - 20, '#FACC15');
+            createSparkles(playerX, playerY, '#FACC15', 10);
+          }
+        }
+      }
+
+      // Remove offscreen
+      if (item.y > LOGICAL_HEIGHT + 60) {
+        if (item.type === 'RING' && !item.hit) {
+          // Missed ring
+          combo = 0;
+          comboMultiplier = 1.0;
+        }
+        trackItems.splice(i, 1);
+        spawnTrackItem(-40);
+      }
+    }
+
+    // Update Rivals Position & Rank
+    rivals.forEach((r, idx) => {
+      // AI dist relative to player
+      let stageBonus = stage * 0.4;
+      let rivalSpeed = (baseSpeed + stageBonus + r.offsetSpeed) * (0.95 + Math.sin(Date.now()*0.002 + idx)*0.08);
+      r.dist += rivalSpeed * dt * 0.85;
+
+      // Visual Y relative to player distance
+      let distDiff = r.dist - distance; // positive if rival ahead
+      r.y = playerY - distDiff * 6;
+    });
+
+    // Calculate Rank
+    let myDist = distance;
+    let rankCount = 1;
+    rivals.forEach(r => {
+      if (r.dist > myDist) rankCount++;
+    });
+    rank = rankCount;
+
+    // Particles Update
+    for (let i = particles.length - 1; i >= 0; i--) {
+      let p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= dt * 2.0;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // Popups Update
+    for (let i = popups.length - 1; i >= 0; i--) {
+      let p = popups[i];
+      p.y -= 25 * dt;
+      p.life -= dt * 1.5;
+      if (p.life <= 0) popups.splice(i, 1);
+    }
+
+    // Race Finished Check
+    if (distance >= RACE_DISTANCE) {
+      distance = RACE_DISTANCE;
+      saveStorage();
+      if (rank <= 3) {
+        sound.playWin();
+        gameState = STATE_CLEAR;
+      } else {
+        sound.playGameOver();
+        gameState = STATE_GAMEOVER;
+      }
+    }
+  }
+
+  // --- RENDERING ROUTINES ---
+
+  function render() {
+    setupTransform();
+    ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // Draw Sky Background & Grandstand
+    drawBackground();
+
+    // Draw Perspective Turf Track
+    drawTurfTrack();
+
+    if (gameState === STATE_PLAYING || gameState === STATE_PAUSED || gameState === STATE_CLEAR || gameState === STATE_GAMEOVER) {
+      // Draw Items on Track
+      drawTrackItems();
+
+      // Draw Rivals & Player
+      drawRunners();
+
+      // Draw Particle FX
+      drawParticles();
+
+      // Draw Rhythm Target Indicator Line
+      drawRhythmTargetLine();
+
+      // Draw Popups Typography
+      drawPopups();
+
+      // Draw Top HUD & Bottom Booster Controls
+      drawHUD();
+      drawBottomPanel();
+    }
+
+    if (gameState === STATE_TITLE) {
+      drawTitleScreen();
+    } else if (gameState === STATE_PAUSED) {
+      drawPauseOverlay();
+    } else if (gameState === STATE_CLEAR) {
+      drawClearOverlay();
+    } else if (gameState === STATE_GAMEOVER) {
+      drawGameOverOverlay();
+    } else if (gameState === STATE_SHOP) {
+      drawShopOverlay();
+    }
+  }
+
+  // --- RENDER HELPERS ---
+
+  function drawBackground() {
+    // Sky
+    let skyGrad = ctx.createLinearGradient(0, 0, 0, 160);
+    skyGrad.addColorStop(0, '#38BDF8');
+    skyGrad.addColorStop(0.7, '#7DD3FC');
+    skyGrad.addColorStop(1, '#E0F2FE');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, 160);
+
+    // Clouds
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(60, 40, 22, 0, Math.PI * 2);
+    ctx.arc(85, 35, 18, 0, Math.PI * 2);
+    ctx.arc(105, 42, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(260, 50, 25, 0, Math.PI * 2);
+    ctx.arc(285, 45, 20, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left Grandstand Structure
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillRect(0, 70, 110, 50);
+    ctx.fillStyle = '#64748B';
+    ctx.fillRect(0, 65, 115, 8);
+
+    // Grandstand crowd dots
+    const colors = ['#EF4444', '#3B82F6', '#FACC15', '#10B981', '#EC4899'];
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = colors[i % colors.length];
+      let cx = (i % 10) * 10 + 6;
+      let cy = 78 + Math.floor(i / 10) * 9;
+      ctx.fillRect(cx, cy, 4, 4);
+    }
+
+    // Right Arch / Goal Gate in Background
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillRect(290, 65, 12, 55);
+    ctx.fillRect(340, 65, 12, 55);
+    let archGrad = ctx.createLinearGradient(290, 60, 350, 60);
+    archGrad.addColorStop(0, '#F43F5E');
+    archGrad.addColorStop(0.5, '#FACC15');
+    archGrad.addColorStop(1, '#3B82F6');
+    ctx.fillStyle = archGrad;
+    ctx.fillRect(285, 60, 72, 10);
+  }
+
+  function drawTurfTrack() {
+    // Main Perspective Turf Track Body
+    let turfGrad = ctx.createLinearGradient(0, 120, 0, 530);
+    turfGrad.addColorStop(0, '#4ADE80');
+    turfGrad.addColorStop(1, '#22C55E');
+    ctx.fillStyle = turfGrad;
+
+    ctx.beginPath();
+    ctx.moveTo(110, 120);
+    ctx.lineTo(250, 120);
+    ctx.lineTo(360, 530);
+    ctx.lineTo(0, 530);
+    ctx.closePath();
+    ctx.fill();
+
+    // Animated Moving Grass Lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 2;
+    let offset = (distance * 20) % 40;
+    for (let y = 120 + offset; y < 530; y += 40) {
+      let t = (y - 120) / (530 - 120);
+      let lx = 110 + (0 - 110) * t;
+      let rx = 250 + (360 - 250) * t;
+      ctx.beginPath();
+      ctx.moveTo(lx, y);
+      ctx.lineTo(rx, y);
+      ctx.stroke();
+    }
+
+    // Lane Lines (4 Lanes)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([8, 8]);
+    [0.25, 0.5, 0.75].forEach(ratio => {
+      let xTop = 110 + (250 - 110) * ratio;
+      let xBot = 0 + (360 - 0) * ratio;
+      ctx.beginPath();
+      ctx.moveTo(xTop, 120);
+      ctx.lineTo(xBot, 530);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
+
+    // Track Side Rails
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(110, 120); ctx.lineTo(0, 530);
+    ctx.moveTo(250, 120); ctx.lineTo(360, 530);
+    ctx.stroke();
+  }
+
+  function drawTrackItems() {
+    trackItems.forEach(item => {
+      let x = LANES[item.lane];
+      let y = item.y;
+      if (y < 100 || y > 530) return;
+
+      if (item.type === 'CARROT') {
+        // Orange Carrot with Green Leaf
+        ctx.save();
+        ctx.translate(x, y);
+        let bob = Math.sin(Date.now() * 0.008 + item.id) * 3;
+        ctx.translate(0, bob);
+
+        // Leaves
+        ctx.fillStyle = '#22C55E';
+        ctx.beginPath();
+        ctx.ellipse(-4, -14, 4, 8, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(4, -14, 4, 8, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(0, -16, 4, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Body
+        let cGrad = ctx.createLinearGradient(-10, -10, 10, 10);
+        cGrad.addColorStop(0, '#FDBA74');
+        cGrad.addColorStop(0.5, '#FB923C');
+        cGrad.addColorStop(1, '#EA580C');
+        ctx.fillStyle = cGrad;
+        ctx.beginPath();
+        ctx.moveTo(-10, -10);
+        ctx.quadraticCurveTo(0, -12, 10, -10);
+        ctx.lineTo(2, 14);
+        ctx.lineTo(-2, 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#9A3412';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.restore();
+      } else if (item.type === 'RING') {
+        // Golden Horseshoe Beat Ring
+        ctx.save();
+        ctx.translate(x, y);
+
+        // Outer Rhythm Pulse Circle
+        let pulse = 24 + Math.sin(Date.now() * 0.01) * 3;
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, pulse, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Horseshoe Vector
+        ctx.strokeStyle = '#F59E0B';
+        ctx.fillStyle = '#FACC15';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(0, 2, 12, Math.PI * 0.8, Math.PI * 2.2, true);
+        ctx.stroke();
+
+        // Music Note floating
+        ctx.fillStyle = '#FBBF24';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText('♪', 10, -10);
+
+        ctx.restore();
+      } else if (item.type === 'MUD') {
+        // Glossy Mud Puddle
+        ctx.save();
+        ctx.translate(x, y);
+
+        ctx.fillStyle = 'rgba(69, 26, 3, 0.75)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 22, 12, 0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Highlight shine
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(-6, -3, 6, 3, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+    });
+  }
+
+  function drawRhythmTargetLine() {
+    // Target Line for Rhythm Tap around playerY = 420
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.5)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(10, playerY);
+    ctx.lineTo(350, playerY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawRunners() {
+    // Draw Rivals
+    rivals.forEach(r => {
+      let rx = LANES[r.lane];
+      if (r.y > 100 && r.y < 520) {
+        drawUmaGirl(rx, r.y, r.hairColor, r.color, false, 0.82);
+      }
+    });
+
+    // Draw Player (Uma-kko)
+    drawUmaGirl(playerX, playerY, '#92400E', '#2563EB', true, 1.0);
+  }
+
+  function drawUmaGirl(x, y, hairColor, outfitColor, isPlayer, scale = 1.0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    // Running Bounce Animation
+    let bounce = Math.sin(Date.now() * 0.018) * 3;
+    ctx.translate(0, bounce);
+
+    // Drop Shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 18, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // FEVER Rainbow Aura for Player
+    if (isPlayer && isFever) {
+      let auraGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, 45);
+      auraGrad.addColorStop(0, 'rgba(250, 204, 21, 0.8)');
+      auraGrad.addColorStop(0.5, 'rgba(244, 114, 182, 0.6)');
+      auraGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = auraGrad;
+      ctx.beginPath();
+      ctx.arc(0, -5, 45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Horse Tail
+    ctx.fillStyle = hairColor;
+    ctx.beginPath();
+    ctx.ellipse(12, 10, 6, 14, 0.5 + Math.sin(Date.now()*0.02)*0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Running Legs
+    ctx.fillStyle = '#FFFFFF';
+    let leg1 = Math.sin(Date.now() * 0.02) * 10;
+    let leg2 = -leg1;
+    ctx.fillRect(-10, 14 + leg1, 6, 12);
+    ctx.fillRect(4, 14 + leg2, 6, 12);
+
+    // Skirt
+    ctx.fillStyle = isPlayer ? '#FFFFFF' : outfitColor;
+    ctx.beginPath();
+    ctx.moveTo(-14, 8);
+    ctx.lineTo(14, 8);
+    ctx.lineTo(17, 16);
+    ctx.lineTo(-17, 16);
+    ctx.closePath();
+    ctx.fill();
+
+    // Victory Outfit Torso
+    ctx.fillStyle = outfitColor;
+    ctx.fillRect(-11, -8, 22, 17);
+
+    // Gold Trim / Buttons
+    ctx.fillStyle = '#FACC15';
+    ctx.fillRect(-2, -6, 4, 13);
+
+    // Cute Head & Hair
+    ctx.fillStyle = hairColor;
+    // Ponytail (Back)
+    ctx.beginPath();
+    ctx.arc(-12, -22, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pink Ponytail Ribbon
+    if (isPlayer) {
+      ctx.fillStyle = '#F472B6';
+      ctx.beginPath();
+      ctx.arc(-10, -28, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Face
+    ctx.fillStyle = '#FDE047'; // Skin base highlight
+    ctx.fillStyle = '#FFEDD5';
+    ctx.beginPath();
+    ctx.arc(0, -16, 13, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bangs Hair
+    ctx.fillStyle = hairColor;
+    ctx.beginPath();
+    ctx.arc(0, -20, 13, Math.PI, Math.PI * 2);
+    ctx.fill();
+
+    // Cute Anime Eyes
+    ctx.fillStyle = '#1E3A8A';
+    ctx.fillRect(-5, -17, 3, 5);
+    ctx.fillRect(2, -17, 3, 5);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-5, -17, 1.5, 2);
+    ctx.fillRect(2, -17, 1.5, 2);
+
+    // Mouth
+    ctx.strokeStyle = '#E11D48';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, -11, 3, 0.1, Math.PI - 0.1);
+    ctx.stroke();
+
+    // Horse Ears
+    ctx.fillStyle = hairColor;
+    // Left Ear
+    ctx.beginPath();
+    ctx.moveTo(-10, -26);
+    ctx.lineTo(-16, -38);
+    ctx.lineTo(-4, -28);
+    ctx.closePath();
+    ctx.fill();
+    // Right Ear
+    ctx.beginPath();
+    ctx.moveTo(10, -26);
+    ctx.lineTo(16, -38);
+    ctx.lineTo(4, -28);
+    ctx.closePath();
+    ctx.fill();
+
+    // Ear inner pink
+    ctx.fillStyle = '#F472B6';
+    ctx.beginPath();
+    ctx.moveTo(-9, -27); ctx.lineTo(-13, -34); ctx.lineTo(-6, -28); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(9, -27); ctx.lineTo(13, -34); ctx.lineTo(6, -28); ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function drawPopups() {
+    popups.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.translate(p.x, p.y);
+
+      ctx.font = '900 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Text Stroke Outline
+      ctx.strokeStyle = '#451A03';
+      ctx.lineWidth = 4;
+      ctx.strokeText(p.text, 0, 0);
+
+      // Text Fill
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, 0, 0);
+
+      ctx.restore();
+    });
+  }
+
+  // --- TOP HUD RENDERING ---
+  function drawHUD() {
+    // 1. Top Turf-Green Scalloped Ribbon Banner
+    let ribbonGrad = ctx.createLinearGradient(0, 0, 0, 48);
+    ribbonGrad.addColorStop(0, '#15803D');
+    ribbonGrad.addColorStop(1, '#22C55E');
+    ctx.fillStyle = ribbonGrad;
+    ctx.fillRect(10, 8, 340, 42);
+
+    // Gold Ribbon Edges
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(10, 8, 340, 42);
+
+    // Header Content
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '900 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`✨ STAGE ${stage} ✨`, 180, 23);
+
+    // Score & Coins Text
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`SCORE ${score.toLocaleString()}`, 30, 42);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText(`🪙 ×${coins}`, 330, 42);
+
+    // 2. Sub-HUD Left: Rank Medal & Carrot Stamina Meter
+    // Rank Medal Badge
+    let rankColors = ['#FACC15', '#94A3B8', '#D97706', '#64748B', '#64748B'];
+    let rankLabel = ['1st', '2nd', '3rd', '4th', '5th'];
+
+    ctx.fillStyle = rankColors[rank - 1];
+    ctx.beginPath();
+    ctx.arc(32, 75, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(rankLabel[rank - 1], 32, 79);
+
+    // Carrot Stamina Bar Container
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+    ctx.beginPath();
+    ctx.roundRect(56, 62, 110, 24, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Carrot Icon
+    ctx.fillStyle = '#FB923C';
+    ctx.font = '14px sans-serif';
+    ctx.fillText('🥕', 68, 79);
+
+    // Fill Bar
+    let stamWidth = Math.max(0, (stamina / 100) * 80);
+    let stamGrad = ctx.createLinearGradient(80, 0, 160, 0);
+    stamGrad.addColorStop(0, '#EA580C');
+    stamGrad.addColorStop(1, '#22C55E');
+    ctx.fillStyle = stamGrad;
+    ctx.beginPath();
+    ctx.roundRect(80, 67, stamWidth, 14, 7);
+    ctx.fill();
+
+    // 3. Sub-HUD Right: FEVER! Gauge
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+    ctx.beginPath();
+    ctx.roundRect(180, 62, 140, 24, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    let feverWidth = Math.max(0, (feverGauge / 100) * 132);
+    let feverGrad = ctx.createLinearGradient(184, 0, 316, 0);
+    feverGrad.addColorStop(0, '#EF4444');
+    feverGrad.addColorStop(0.25, '#FACC15');
+    feverGrad.addColorStop(0.5, '#22C55E');
+    feverGrad.addColorStop(0.75, '#38BDF8');
+    feverGrad.addColorStop(1, '#EC4899');
+    ctx.fillStyle = feverGrad;
+    ctx.beginPath();
+    ctx.roundRect(184, 66, feverWidth, 16, 8);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#000';
+    ctx.shadowBlur = 3;
+    ctx.fillText(isFever ? '🔥 FEVER TIME! 🔥' : 'FEVER!', 250, 78);
+    ctx.shadowBlur = 0;
+
+    // Distance Bar (Bottom of HUD)
+    let distRatio = Math.min(1.0, distance / RACE_DISTANCE);
+    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+    ctx.fillRect(10, 95, 340, 6);
+    ctx.fillStyle = '#FACC15';
+    ctx.fillRect(10, 95, 340 * distRatio, 6);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${Math.floor(RACE_DISTANCE - distance)}m`, 350, 108);
+  }
+
+  // --- BOTTOM BOOSTER PANEL RENDERING ---
+  function drawBottomPanel() {
+    const panelY = 525;
+    const panelH = 115;
+
+    // Ornate Dark Navy Panel Body
+    let panelGrad = ctx.createLinearGradient(0, panelY, 0, LOGICAL_HEIGHT);
+    panelGrad.addColorStop(0, '#0F172A');
+    panelGrad.addColorStop(1, '#020617');
+    ctx.fillStyle = panelGrad;
+    ctx.fillRect(0, panelY, LOGICAL_WIDTH, panelH);
+
+    // Gold Top Accent Border Line
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, panelY);
+    ctx.lineTo(LOGICAL_WIDTH, panelY);
+    ctx.stroke();
+
+    // Booster 1: HEAL (Orange)
+    drawBoosterButton(75, 570, 'HEAL', '#FB923C', boostHealCd, '🥕');
+
+    // Booster 2: SPEED STAR (Blue)
+    drawBoosterButton(180, 570, 'SPEED STAR', '#38BDF8', boostSpeedCd, '👟');
+
+    // Booster 3: FINAL SPURT (Gold)
+    drawBoosterButton(285, 570, 'FINAL SPURT', '#FACC15', boostFinalCd, '⭐');
+
+    // Bottom Left PAUSE Button
+    drawSmallButton(25, 615, '⏸ PAUSE');
+
+    // Bottom Right SHOP Button
+    drawSmallButton(335, 615, '🛒 SHOP');
+  }
+
+  function drawBoosterButton(cx, cy, label, mainColor, cdTime, iconStr) {
+    ctx.save();
+
+    // Outer Glowing Ring
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+    ctx.fill();
+
+    let btnGrad = ctx.createRadialGradient(cx - 5, cy - 5, 5, cx, cy, 26);
+    btnGrad.addColorStop(0, '#FFFFFF');
+    btnGrad.addColorStop(0.4, mainColor);
+    btnGrad.addColorStop(1, '#7C2D12');
+    ctx.fillStyle = btnGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 25, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Icon
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(iconStr, cx, cy);
+
+    // Cooldown Overlay
+    if (cdTime > 0) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 25, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(`${Math.ceil(cdTime)}s`, cx, cy);
+    }
+
+    // Button Text Label
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '900 9px sans-serif';
+    ctx.fillText(label, cx, cy + 34);
+
+    ctx.restore();
+  }
+
+  function drawSmallButton(cx, cy, text) {
+    ctx.save();
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.roundRect(cx - 24, cy - 10, 48, 20, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, cy);
+    ctx.restore();
+  }
+
+  // --- OVERLAY SCREENS ---
+
+  function drawTitleScreen() {
+    // Title Overlay Backdrop
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // Game Title Banner
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Decorative Gold Wings
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = '28px sans-serif';
+    ctx.fillText('🏇 🏁 🏇', 180, 120);
+
+    ctx.font = '900 22px sans-serif';
+    ctx.strokeStyle = '#7C2D12';
+    ctx.lineWidth = 5;
+    ctx.strokeText('ぴょんぴょん！', 180, 160);
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText('ぴょんぴょん！', 180, 160);
+
+    ctx.font = '900 24px sans-serif';
+    ctx.strokeText('ウマっ子リズムダービー', 180, 195);
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillText('ウマっ子リズムダービー', 180, 195);
+
+    // Cute Uma-kko Illustration on Title
+    drawUmaGirl(180, 300, '#92400E', '#2563EB', true, 1.8);
+
+    // High Score Box
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(60, 390, 240, 45, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('HIGH SCORE', 180, 408);
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '900 16px sans-serif';
+    ctx.fillText(`${highScore.toLocaleString()} PTS`, 180, 425);
+
+    // Pulsing Start Button
+    let pulse = 1 + Math.sin(Date.now() * 0.006) * 0.05;
+    ctx.scale(pulse, pulse);
+    let btnX = 180 / pulse;
+    let btnY = 490 / pulse;
+
+    let startGrad = ctx.createLinearGradient(btnX - 80, 0, btnX + 80, 0);
+    startGrad.addColorStop(0, '#22C55E');
+    startGrad.addColorStop(1, '#16A34A');
+    ctx.fillStyle = startGrad;
+    ctx.beginPath();
+    ctx.roundRect(btnX - 90, btnY - 22, 180, 44, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 18px sans-serif';
+    ctx.fillText('RACE START!', btnX, btnY + 6);
+
+    ctx.restore();
+  }
+
+  function drawPauseOverlay() {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '900 26px sans-serif';
+    ctx.fillText('PAUSED', 180, 220);
+
+    // Resume Button
+    drawDialogButton(180, 300, 'RESUME', '#22C55E');
+    // Title Button
+    drawDialogButton(180, 360, 'TITLE', '#EF4444');
+  }
+
+  function drawClearOverlay() {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Victory Crown Header
+    ctx.font = '40px sans-serif';
+    ctx.fillText('🏆', 180, 130);
+
+    ctx.font = '900 28px sans-serif';
+    ctx.strokeStyle = '#78350F';
+    ctx.lineWidth = 5;
+    ctx.strokeText('STAGE CLEAR!', 180, 180);
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText('STAGE CLEAR!', 180, 180);
+
+    // Placement Rank Badge
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(50, 210, 260, 150, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`RANK: ${rankLabel[rank - 1]} PLACE!`, 180, 245);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '14px sans-serif';
+    ctx.fillText(`SCORE: +${score.toLocaleString()}`, 180, 280);
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText(`COINS: +${stage * 50 + 100}`, 180, 310);
+
+    // Next Stage Button
+    drawDialogButton(180, 420, 'NEXT STAGE ➔', '#22C55E');
+
+    ctx.restore();
+  }
+
+  function drawGameOverOverlay() {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    ctx.font = '900 28px sans-serif';
+    ctx.strokeStyle = '#451A03';
+    ctx.lineWidth = 5;
+    ctx.strokeText('GAME OVER', 180, 200);
+    ctx.fillStyle = '#EF4444';
+    ctx.fillText('GAME OVER', 180, 200);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '14px sans-serif';
+    ctx.fillText(`Distance Reached: ${Math.floor(distance)}m`, 180, 250);
+
+    // Retry Button
+    drawDialogButton(180, 340, 'RETRY 🔄', '#38BDF8');
+    // Title Button
+    drawDialogButton(180, 400, 'TITLE', '#64748B');
+
+    ctx.restore();
+  }
+
+  function drawShopOverlay() {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '900 22px sans-serif';
+    ctx.fillText('🛒 UMA SHOP', 180, 140);
+
+    // Shop Item 1
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(40, 180, 280, 60, 12);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('🥕 Stamina Boost (+20%)', 60, 205);
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('100 Coins', 60, 225);
+    drawSmallButton(280, 210, 'BUY');
+
+    // Shop Item 2
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(40, 260, 280, 60, 12);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('⭐ Fever Time (+2s)', 60, 285);
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('150 Coins', 60, 305);
+    drawSmallButton(280, 290, 'BUY');
+
+    // Close Button
+    drawDialogButton(180, 420, 'CLOSE', '#EF4444');
+  }
+
+  function drawDialogButton(cx, cy, text, bgColor) {
+    ctx.save();
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    ctx.roundRect(cx - 75, cy - 20, 150, 40, 20);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, cy);
+    ctx.restore();
+  }
+
+  // --- INPUT HANDLING ---
+
+  function handlePointer(x, y) {
+    sound.init();
+
+    if (gameState === STATE_TITLE) {
+      if (y > 450 && y < 530) {
+        stage = 1;
+        score = 0;
+        startRace();
+      }
+      return;
+    }
+
+    if (gameState === STATE_PAUSED) {
+      if (y > 280 && y < 320) gameState = STATE_PLAYING;
+      else if (y > 340 && y < 380) gameState = STATE_TITLE;
+      return;
+    }
+
+    if (gameState === STATE_CLEAR) {
+      if (y > 400 && y < 450) {
+        stage++;
+        coins += stage * 50 + 100;
+        startRace();
+      }
+      return;
+    }
+
+    if (gameState === STATE_GAMEOVER) {
+      if (y > 320 && y < 360) startRace();
+      else if (y > 380 && y < 420) gameState = STATE_TITLE;
+      return;
+    }
+
+    if (gameState === STATE_SHOP) {
+      if (y > 400 && y < 450) gameState = STATE_PLAYING;
+      return;
+    }
+
+    if (gameState === STATE_PLAYING) {
+      // 1. Bottom Booster Panel Touch Check
+      if (y >= 525) {
+        if (x < 120 && y < 600) useBooster('HEAL');
+        else if (x >= 120 && x < 230 && y < 600) useBooster('SPEED');
+        else if (x >= 230 && y < 600) useBooster('SPURT');
+        else if (x < 60 && y >= 600) gameState = STATE_PAUSED;
+        else if (x > 300 && y >= 600) gameState = STATE_SHOP;
+        return;
+      }
+
+      // 2. Track Area Touch Logic: Lane Switch (Left/Right) or Rhythm Tap
+      if (x < 120) {
+        playerLane = Math.max(0, playerLane - 1);
+      } else if (x > 240) {
+        playerLane = Math.min(3, playerLane + 1);
+      } else {
+        // Center area tap -> Rhythm Hit Trigger!
+        triggerRhythmCheck();
+      }
+    }
+  }
+
+  function getCanvasCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const scaleX = LOGICAL_WIDTH / rect.width;
+    const scaleY = LOGICAL_HEIGHT / rect.height;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const coords = getCanvasCoords(e);
+    handlePointer(coords.x, coords.y);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    sound.init();
+    if (gameState === STATE_PLAYING) {
+      if (e.key === 'ArrowLeft' || e.key === 'a') playerLane = Math.max(0, playerLane - 1);
+      if (e.key === 'ArrowRight' || e.key === 'd') playerLane = Math.min(3, playerLane + 1);
+      if (e.key === ' ' || e.key === 'ArrowUp') triggerRhythmCheck();
+      if (e.key === '1') useBooster('HEAL');
+      if (e.key === '2') useBooster('SPEED');
+      if (e.key === '3') useBooster('SPURT');
+      if (e.key === 'p') gameState = STATE_PAUSED;
+    } else if (gameState === STATE_TITLE && e.key === ' ') {
+      startRace();
+    }
+  });
+
+  // --- MAIN GAME LOOP ---
+  function loop(now) {
+    let dt = (now - lastTime) / 1000;
+    if (dt > 0.1) dt = 0.1; // Cap dt on tab unfocus
+    lastTime = now;
+
+    update(dt);
+    render();
+
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
