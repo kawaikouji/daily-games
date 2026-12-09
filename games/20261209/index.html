@@ -1,0 +1,1413 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>どっしん！スペースコングの惑星タワー</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            margin: 0;
+            padding: 0;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #0c0a1d;
+            font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Helvetica Neue', Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            max-width: 540px; /* 9:16 aspect ratio max width */
+            max-height: 960px;
+            aspect-ratio: 9 / 16;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            box-shadow: 0 0 30px rgba(129, 140, 248, 0.3);
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            touch-action: none;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+/**
+ * どっしん！スペースコングの惑星タワー (Space Kong's Planet Tower)
+ * HTML5 Canvas Mobile Casual Game
+ */
+
+// --- Audio Engine (Web Audio API Synthesizer) ---
+class SoundController {
+    constructor() {
+        this.ctx = null;
+        this.muted = false;
+    }
+    init() {
+        if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume();
+        }
+    }
+    playDrop() {
+        if (this.muted || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(80, this.ctx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.4, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.15);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.15);
+    }
+    playLand() {
+        if (this.muted || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(120, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(40, this.ctx.currentTime + 0.2);
+        gain.gain.setValueAtTime(0.6, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.2);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.2);
+    }
+    playJustStack() {
+        if (this.muted || !this.ctx) return;
+        const freqs = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
+        freqs.forEach((f, index) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = f;
+            gain.gain.setValueAtTime(0, this.ctx.currentTime + index * 0.05);
+            gain.gain.linearRampToValueAtTime(0.3, this.ctx.currentTime + index * 0.05 + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + index * 0.05 + 0.3);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(this.ctx.currentTime + index * 0.05);
+            osc.stop(this.ctx.currentTime + index * 0.05 + 0.3);
+        });
+    }
+    playFever() {
+        if (this.muted || !this.ctx) return;
+        const freqs = [440, 554.37, 659.25, 880, 1108.73];
+        freqs.forEach((f, i) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.value = f;
+            gain.gain.setValueAtTime(0.15, this.ctx.currentTime + i * 0.06);
+            gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + i * 0.06 + 0.25);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(this.ctx.currentTime + i * 0.06);
+            osc.stop(this.ctx.currentTime + i * 0.06 + 0.25);
+        });
+    }
+    playBooster() {
+        if (this.muted || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(200, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(800, this.ctx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.3);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.3);
+    }
+    playCrash() {
+        if (this.muted || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(150, this.ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(30, this.ctx.currentTime + 0.4);
+        gain.gain.setValueAtTime(0.5, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.4);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.4);
+    }
+    playClear() {
+        if (this.muted || !this.ctx) return;
+        const notes = [523.25, 659.25, 783.99, 1046.50, 1318.51];
+        notes.forEach((f, i) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.value = f;
+            gain.gain.setValueAtTime(0.3, this.ctx.currentTime + i * 0.1);
+            gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + i * 0.1 + 0.4);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(this.ctx.currentTime + i * 0.1);
+            osc.stop(this.ctx.currentTime + i * 0.1 + 0.4);
+        });
+    }
+}
+
+const sounds = new SoundController();
+
+// --- Game Constants & Logic Setup ---
+const LOGICAL_WIDTH = 360;
+const LOGICAL_HEIGHT = 640;
+
+const BLOCK_TYPES = [
+    { id: 'strawberry', name: 'イチゴ惑星', color: '#F472B6', topColor: '#FBCFE8', ringColor: '#EC4899', face: 'smile' },
+    { id: 'melon', name: 'メロン惑星', color: '#4ADE80', topColor: '#BBF7D0', ringColor: '#22C55E', face: 'cute' },
+    { id: 'soda', name: 'ソーダ惑星', color: '#38BDF8', topColor: '#BAE6FD', ringColor: '#0284C7', face: 'happy' },
+    { id: 'star', name: '星紫惑星', color: '#818CF8', topColor: '#C7D2FE', ringColor: '#6366F1', face: 'star' },
+    { id: 'banana', name: 'バナナ惑星', color: '#FACC15', topColor: '#FEF08A', ringColor: '#F59E0B', face: 'wink' }
+];
+
+class Game {
+    constructor() {
+        this.canvas = document.getElementById('gameCanvas');
+        this.ctx = this.canvas.getContext('2d');
+        
+        this.dpr = window.devicePixelRatio || 1;
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+
+        // Game States
+        this.state = 'TITLE'; // TITLE, PLAYING, PAUSED, STAGE_CLEAR, GAME_OVER, SHOP
+        this.stage = 1;
+        this.targetHeight = 100; // meters
+        this.score = 0;
+        this.coins = 175;
+        this.lives = 3;
+        this.highScore = parseInt(localStorage.getItem('space_kong_highscore') || '29600');
+
+        // Fever System
+        this.feverGauge = 0; // 0 to 100
+        this.isFever = false;
+        this.feverTimer = 0;
+
+        // Combo & Stability
+        this.justCombo = 0;
+        this.towerTilt = 0; // Current angle wobble
+        this.towerVelocity = 0;
+
+        // Boosters
+        this.boosters = {
+            glue: 2,
+            slow: 1,
+            rocket: 3
+        };
+        this.slowTimer = 0;
+
+        // Physics & Stack Objects
+        this.cameraY = 0;
+        this.targetCameraY = 0;
+        this.launchpad = { x: 180, y: 480, w: 220, h: 40 };
+        this.stack = []; // Blocks already stacked
+        this.fallingBlock = null;
+        
+        // UFO Crane
+        this.ufo = {
+            x: 180,
+            y: 170,
+            swayAngle: 0,
+            speed: 1.8,
+            width: 90,
+            height: 50,
+            clawOpen: false
+        };
+
+        // Current block ready to drop
+        this.nextBlockType = this.getRandomBlockType();
+
+        // Visual FX
+        this.particles = [];
+        this.popups = [];
+        this.stars = [];
+        this.initStars();
+
+        // Input Setup
+        this.setupInputs();
+
+        // Animation Loop
+        this.lastTime = performance.now();
+        requestAnimationFrame((t) => this.loop(t));
+    }
+
+    resize() {
+        const container = document.getElementById('game-container');
+        const rect = container.getBoundingClientRect();
+        this.canvas.width = rect.width * this.dpr;
+        this.canvas.height = rect.height * this.dpr;
+        this.scale = rect.width / LOGICAL_WIDTH;
+    }
+
+    initStars() {
+        this.stars = [];
+        for (let i = 0; i < 60; i++) {
+            this.stars.push({
+                x: Math.random() * LOGICAL_WIDTH,
+                y: Math.random() * LOGICAL_HEIGHT,
+                size: Math.random() * 2 + 1,
+                alpha: Math.random(),
+                speed: Math.random() * 0.02 + 0.01
+            });
+        }
+    }
+
+    getRandomBlockType() {
+        if (this.isFever) {
+            return { id: 'gold_star', name: '黄金スター', color: '#FACC15', topColor: '#FEF08A', ringColor: '#F59E0B', face: 'star', isGold: true };
+        }
+        const index = Math.floor(Math.random() * BLOCK_TYPES.length);
+        return { ...BLOCK_TYPES[index] };
+    }
+
+    startNewGame() {
+        this.stage = 1;
+        this.score = 0;
+        this.lives = 3;
+        this.coins = 175;
+        this.feverGauge = 0;
+        this.isFever = false;
+        this.justCombo = 0;
+        this.resetStage();
+        this.state = 'PLAYING';
+    }
+
+    resetStage() {
+        this.targetHeight = 100 + (this.stage - 1) * 50;
+        this.stack = [];
+        this.fallingBlock = null;
+        this.cameraY = 0;
+        this.targetCameraY = 0;
+        this.towerTilt = 0;
+        this.towerVelocity = 0;
+        this.ufo.speed = 1.8 + (this.stage - 1) * 0.4;
+        this.nextBlockType = this.getRandomBlockType();
+        
+        // Base block attached to launcher
+        const baseBlock = {
+            x: 180,
+            y: 460,
+            w: 52,
+            h: 46,
+            type: { id: 'star', color: '#818CF8', topColor: '#C7D2FE', face: 'star' },
+            isGold: true,
+            glued: true
+        };
+        this.stack.push(baseBlock);
+    }
+
+    setupInputs() {
+        const handleAction = (clientX, clientY) => {
+            sounds.init();
+            const rect = this.canvas.getBoundingClientRect();
+            const x = (clientX - rect.left) / (rect.width / LOGICAL_WIDTH);
+            const y = (clientY - rect.top) / (rect.height / LOGICAL_HEIGHT);
+
+            if (this.state === 'TITLE') {
+                this.startNewGame();
+                return;
+            }
+            if (this.state === 'STAGE_CLEAR') {
+                this.stage++;
+                this.resetStage();
+                this.state = 'PLAYING';
+                return;
+            }
+            if (this.state === 'GAME_OVER') {
+                this.startNewGame();
+                return;
+            }
+
+            if (this.state === 'PLAYING') {
+                // Check UI Buttons (Bottom Bar & Top Controls)
+                if (y > 540) {
+                    // Booster 1: Gravity Glue (x: 55 ~ 115)
+                    if (x >= 55 && x <= 115 && y >= 545 && y <= 625) {
+                        this.useBooster('glue');
+                        return;
+                    }
+                    // Booster 2: Slow UFO (x: 150 ~ 210)
+                    if (x >= 150 && x <= 210 && y >= 545 && y <= 625) {
+                        this.useBooster('slow');
+                        return;
+                    }
+                    // Booster 3: Banana Rocket (x: 245 ~ 305)
+                    if (x >= 245 && x <= 305 && y >= 545 && y <= 625) {
+                        this.useBooster('rocket');
+                        return;
+                    }
+                }
+                
+                // Top HUD UI (Pause & Shop)
+                if (y > 600 && x < 50) {
+                    this.state = 'PAUSED';
+                    return;
+                }
+                if (y > 600 && x > 310) {
+                    this.state = 'SHOP';
+                    return;
+                }
+
+                // Drop block if tap inside game world
+                if (y < 530 && !this.fallingBlock) {
+                    this.dropBlock();
+                }
+            } else if (this.state === 'PAUSED') {
+                this.state = 'PLAYING';
+            } else if (this.state === 'SHOP') {
+                this.state = 'PLAYING';
+            }
+        };
+
+        this.canvas.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            handleAction(e.clientX, e.clientY);
+        });
+    }
+
+    useBooster(type) {
+        if (this.boosters[type] <= 0) return;
+
+        if (type === 'glue') {
+            this.boosters.glue--;
+            this.towerTilt = 0;
+            this.towerVelocity = 0;
+            this.stack.forEach(b => b.glued = true);
+            sounds.playBooster();
+            this.addPopup('GRAVITY GLUE!', 180, 300, '#38BDF8');
+            this.createExplosion(180, 350, '#38BDF8');
+        } else if (type === 'slow') {
+            this.boosters.slow--;
+            this.slowTimer = 5.0; // 5 seconds
+            sounds.playBooster();
+            this.addPopup('SLOW UFO!', 180, 200, '#4ADE80');
+        } else if (type === 'rocket') {
+            this.boosters.rocket--;
+            sounds.playBooster();
+            this.addPopup('BANANA ROCKET!', 180, 300, '#FACC15');
+            // Auto stack 3 solid gold blocks
+            const topY = this.stack[this.stack.length - 1].y;
+            const topX = this.stack[this.stack.length - 1].x;
+            for (let i = 1; i <= 3; i++) {
+                const bType = { id: 'banana', name: 'バナナ惑星', color: '#FACC15', topColor: '#FEF08A', ringColor: '#F59E0B', face: 'wink' };
+                this.stack.push({
+                    x: topX,
+                    y: topY - i * 42,
+                    w: 50,
+                    h: 44,
+                    type: bType,
+                    isGold: true,
+                    glued: true
+                });
+            }
+            this.score += 1500;
+            this.checkHeightGoal();
+        }
+    }
+
+    dropBlock() {
+        const blockW = 48;
+        const blockH = 44;
+        this.fallingBlock = {
+            x: this.ufo.x,
+            y: this.ufo.y + 20,
+            w: blockW,
+            h: blockH,
+            vy: 0,
+            type: this.nextBlockType,
+            isGold: this.nextBlockType.isGold || false
+        };
+        this.ufo.clawOpen = true;
+        sounds.playDrop();
+
+        // Prepare next block
+        this.nextBlockType = this.getRandomBlockType();
+    }
+
+    update(dt) {
+        // Update Stars
+        this.stars.forEach(s => {
+            s.alpha += s.speed;
+            if (s.alpha > 1 || s.alpha < 0.2) s.speed = -s.speed;
+        });
+
+        // Update Timers & Fever
+        if (this.slowTimer > 0) this.slowTimer -= dt;
+        if (this.isFever) {
+            this.feverTimer -= dt;
+            if (this.feverTimer <= 0) {
+                this.isFever = false;
+                this.feverGauge = 0;
+            }
+        }
+
+        // UFO Movement
+        const speedMultiplier = (this.slowTimer > 0) ? 0.5 : 1.0;
+        this.ufo.swayAngle += dt * this.ufo.speed * speedMultiplier;
+        this.ufo.x = 180 + Math.sin(this.ufo.swayAngle) * 110;
+
+        // Falling Block Physics
+        if (this.fallingBlock) {
+            this.fallingBlock.vy += 800 * dt; // gravity
+            this.fallingBlock.y += this.fallingBlock.vy * dt;
+
+            // Collision check with top of stack
+            const topBlock = this.stack[this.stack.length - 1];
+            const targetY = topBlock.y - topBlock.h / 2 - this.fallingBlock.h / 2;
+
+            if (this.fallingBlock.y >= targetY) {
+                // Check X alignment overlap
+                const dx = Math.abs(this.fallingBlock.x - topBlock.x);
+                const maxOverlap = (this.fallingBlock.w + topBlock.w) / 2;
+
+                if (dx < maxOverlap) {
+                    // Successful Stack Land!
+                    this.fallingBlock.y = targetY;
+                    sounds.playLand();
+
+                    // Check JUST STACK! (within 5px center alignment)
+                    if (dx <= 6 || this.isFever) {
+                        this.justCombo++;
+                        const comboBonus = 300 * Math.min(this.justCombo, 4);
+                        const mult = (1.0 + (this.justCombo - 1) * 0.5).toFixed(1);
+                        this.score += comboBonus * (this.isFever ? 3 : 1);
+                        sounds.playJustStack();
+                        this.addPopup(`JUST STACK! +${comboBonus}`, this.fallingBlock.x, this.fallingBlock.y - 20, '#FACC15');
+                        this.createExplosion(this.fallingBlock.x, this.fallingBlock.y, '#FACC15');
+                        
+                        // Increase FEVER gauge
+                        this.feverGauge = Math.min(100, this.feverGauge + 25);
+                        
+                        // 3 Consecutive Just Stacks -> Gold Lock!
+                        if (this.justCombo >= 3) {
+                            this.stack.forEach(b => b.isGold = true);
+                            this.addPopup('GOLD LOCK!', 180, 250, '#F59E0B');
+                        }
+                    } else {
+                        this.justCombo = 0;
+                        this.score += 100 * (this.isFever ? 3 : 1);
+                        this.feverGauge = Math.min(100, this.feverGauge + 10);
+                        
+                        // Add tower instability based on offset
+                        const offsetDir = (this.fallingBlock.x > topBlock.x) ? 1 : -1;
+                        this.towerVelocity += offsetDir * (dx * 0.003);
+                    }
+
+                    // Trigger FEVER mode if gauge full
+                    if (this.feverGauge >= 100 && !this.isFever) {
+                        this.isFever = true;
+                        this.feverTimer = 10.0;
+                        sounds.playFever();
+                        this.addPopup('FEVER MODE!', 180, 220, '#EC4899');
+                    }
+
+                    // Add to Stack
+                    this.stack.push({ ...this.fallingBlock });
+                    this.fallingBlock = null;
+                    this.ufo.clawOpen = false;
+
+                    // Update camera target height
+                    this.checkHeightGoal();
+                } else if (this.fallingBlock.y > 600) {
+                    // Block Missed / Dropped into space
+                    sounds.playCrash();
+                    this.lives--;
+                    this.justCombo = 0;
+                    this.fallingBlock = null;
+                    this.ufo.clawOpen = false;
+
+                    if (this.lives <= 0) {
+                        this.triggerGameOver();
+                    }
+                }
+            }
+        }
+
+        // Tower Wobble Simulation
+        if (!this.isFever) {
+            this.towerTilt += this.towerVelocity * dt * 60;
+            this.towerVelocity *= 0.92; // Damping
+            if (Math.abs(this.towerTilt) > 0.35) { // Tower collapses if tilted too far
+                sounds.playCrash();
+                this.lives--;
+                this.towerTilt = 0;
+                this.towerVelocity = 0;
+                if (this.lives <= 0) {
+                    this.triggerGameOver();
+                } else {
+                    // Trim top blocks to stabilize
+                    if (this.stack.length > 3) {
+                        this.stack.splice(3);
+                    }
+                }
+            }
+        } else {
+            this.towerTilt = 0;
+        }
+
+        // Smooth Camera Follow
+        if (this.stack.length > 0) {
+            const topBlockY = this.stack[this.stack.length - 1].y;
+            this.targetCameraY = Math.max(0, 460 - topBlockY - 120);
+        }
+        this.cameraY += (this.targetCameraY - this.cameraY) * 0.1;
+
+        // Update Particles & Popups
+        this.particles.forEach((p, index) => {
+            p.x += p.vx;
+            p.y += p.vy;
+            p.alpha -= dt * 1.5;
+            if (p.alpha <= 0) this.particles.splice(index, 1);
+        });
+
+        this.popups.forEach((pop, index) => {
+            pop.y -= dt * 30;
+            pop.alpha -= dt * 0.8;
+            if (pop.alpha <= 0) this.popups.splice(index, 1);
+        });
+    }
+
+    getCurrentHeight() {
+        // 1 block = ~5m
+        return Math.floor((this.stack.length - 1) * 5);
+    }
+
+    checkHeightGoal() {
+        const currentH = this.getCurrentHeight();
+        if (currentH >= this.targetHeight && this.state === 'PLAYING') {
+            sounds.playClear();
+            this.coins += 50 + this.stage * 10;
+            if (this.score > this.highScore) {
+                this.highScore = this.score;
+                localStorage.setItem('space_kong_highscore', this.highScore.toString());
+            }
+            this.state = 'STAGE_CLEAR';
+        }
+    }
+
+    triggerGameOver() {
+        if (this.score > this.highScore) {
+            this.highScore = this.score;
+            localStorage.setItem('space_kong_highscore', this.highScore.toString());
+        }
+        this.state = 'GAME_OVER';
+    }
+
+    addPopup(text, x, y, color) {
+        this.popups.push({ text, x, y, color, alpha: 1.0 });
+    }
+
+    createExplosion(x, y, color) {
+        for (let i = 0; i < 16; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = Math.random() * 4 + 2;
+            this.particles.push({
+                x, y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                size: Math.random() * 5 + 3,
+                color,
+                alpha: 1.0
+            });
+        }
+    }
+
+    // --- Rendering Engine ---
+    render() {
+        this.ctx.save();
+        this.ctx.scale(this.dpr * this.scale, this.dpr * this.scale);
+
+        // 1. Cosmic Background Gradient
+        const bgGrad = this.ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+        bgGrad.addColorStop(0, '#1E1B4B');
+        bgGrad.addColorStop(0.5, '#312E81');
+        bgGrad.addColorStop(1, '#4338CA');
+        this.ctx.fillStyle = bgGrad;
+        this.ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        // 2. Stars & Background Planets
+        this.renderBackgroundElements();
+
+        // Save world matrix for Camera Scrolled Objects
+        this.ctx.save();
+        this.ctx.translate(0, this.cameraY);
+
+        // Render Tower Launchpad Base
+        this.renderLaunchpad();
+
+        // Render Stacked Block Tower with Tilt
+        this.renderTower();
+
+        // Render Falling Block
+        if (this.fallingBlock) {
+            this.renderBlock(this.fallingBlock.x, this.fallingBlock.y, this.fallingBlock.w, this.fallingBlock.h, this.fallingBlock.type, this.fallingBlock.isGold);
+        }
+
+        // Render Space Kong Character on the Launchpad
+        this.renderSpaceKong(255, 435);
+
+        this.ctx.restore(); // End Camera space
+
+        // Render UFO Crane (fixed upper viewport position)
+        this.renderUFO();
+
+        // Render Visual FX Particles & Popups
+        this.renderParticlesAndPopups();
+
+        // Render Top HUD (Stage, Score, Height Meter, Fever Bar)
+        this.renderHUD();
+
+        // Render Bottom Booster Bar & Control Buttons
+        this.renderBottomPanel();
+
+        // Render Overlay Screens (Title, Stage Clear, Game Over)
+        if (this.state === 'TITLE') this.renderTitleScreen();
+        if (this.state === 'STAGE_CLEAR') this.renderStageClearScreen();
+        if (this.state === 'GAME_OVER') this.renderGameOverScreen();
+        if (this.state === 'PAUSED') this.renderPauseOverlay();
+
+        this.ctx.restore();
+    }
+
+    renderBackgroundElements() {
+        // Stars
+        this.stars.forEach(s => {
+            this.ctx.fillStyle = `rgba(255, 255, 255, ${s.alpha})`;
+            this.ctx.beginPath();
+            this.ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+            this.ctx.fill();
+        });
+
+        // Distant Ringed Planet Top Left
+        this.ctx.save();
+        this.ctx.translate(60, 160);
+        this.ctx.rotate(-0.2);
+        const pGrad = this.ctx.createRadialGradient(-5, -5, 5, 0, 0, 30);
+        pGrad.addColorStop(0, '#F472B6');
+        pGrad.addColorStop(1, '#9333EA');
+        this.ctx.fillStyle = pGrad;
+        this.ctx.beginPath();
+        this.ctx.arc(0, 0, 26, 0, Math.PI * 2);
+        this.ctx.fill();
+        // Planet Ring
+        this.ctx.strokeStyle = 'rgba(251, 207, 232, 0.6)';
+        this.ctx.lineWidth = 4;
+        this.ctx.beginPath();
+        this.ctx.ellipse(0, 0, 42, 10, 0, 0, Math.PI * 2);
+        this.ctx.stroke();
+        this.ctx.restore();
+
+        // Planet Right Bottom
+        this.ctx.save();
+        this.ctx.translate(320, 340);
+        const pGrad2 = this.ctx.createRadialGradient(-5, -5, 5, 0, 0, 40);
+        pGrad2.addColorStop(0, '#FDBA74');
+        pGrad2.addColorStop(1, '#C2410C');
+        this.ctx.fillStyle = pGrad2;
+        this.ctx.beginPath();
+        this.ctx.arc(0, 0, 34, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.restore();
+    }
+
+    renderLaunchpad() {
+        const lp = this.launchpad;
+        this.ctx.save();
+        this.ctx.translate(lp.x, lp.y);
+
+        // Glowing Blue Thrusters underneath
+        this.ctx.fillStyle = '#38BDF8';
+        this.ctx.shadowColor = '#38BDF8';
+        this.ctx.shadowBlur = 15;
+        this.ctx.beginPath();
+        this.ctx.ellipse(-60, 25, 12, 6, 0, 0, Math.PI * 2);
+        this.ctx.ellipse(60, 25, 12, 6, 0, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.shadowBlur = 0;
+
+        // Metallic Base Body
+        const lpGrad = this.ctx.createLinearGradient(0, -lp.h/2, 0, lp.h/2);
+        lpGrad.addColorStop(0, '#E2E8F0');
+        lpGrad.addColorStop(0.5, '#CBD5E1');
+        lpGrad.addColorStop(1, '#64748B');
+        this.ctx.fillStyle = lpGrad;
+        this.ctx.strokeStyle = '#334155';
+        this.ctx.lineWidth = 3;
+
+        this.ctx.beginPath();
+        this.ctx.ellipse(0, 0, lp.w / 2, lp.h / 2, 0, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        // Neon Blue Inner Ring
+        this.ctx.strokeStyle = '#38BDF8';
+        this.ctx.lineWidth = 3;
+        this.ctx.beginPath();
+        this.ctx.ellipse(0, 0, lp.w / 2 - 15, lp.h / 2 - 8, 0, 0, Math.PI * 2);
+        this.ctx.stroke();
+
+        this.ctx.restore();
+    }
+
+    renderTower() {
+        if (this.stack.length === 0) return;
+
+        this.ctx.save();
+        // Pivot point at base block for tilt sway
+        const base = this.stack[0];
+        this.ctx.translate(base.x, base.y);
+        this.ctx.rotate(this.towerTilt);
+        this.ctx.translate(-base.x, -base.y);
+
+        this.stack.forEach((b) => {
+            this.renderBlock(b.x, b.y, b.w, b.h, b.type, b.isGold);
+        });
+
+        this.ctx.restore();
+    }
+
+    renderBlock(x, y, w, h, type, isGold) {
+        this.ctx.save();
+        this.ctx.translate(x, y);
+
+        // Golden Block Override
+        const mainColor = isGold ? '#FACC15' : type.color;
+        const topColor = isGold ? '#FEF08A' : (type.topColor || '#FFFFFF');
+
+        // Block Shadow / Glow
+        this.ctx.shadowColor = isGold ? 'rgba(250, 204, 21, 0.5)' : 'rgba(0, 0, 0, 0.3)';
+        this.ctx.shadowBlur = isGold ? 12 : 6;
+
+        // Draw 3D Rounded Cube
+        const r = 8;
+        // Main Face
+        const bGrad = this.ctx.createLinearGradient(0, -h/2, 0, h/2);
+        bGrad.addColorStop(0, topColor);
+        bGrad.addColorStop(0.3, mainColor);
+        bGrad.addColorStop(1, isGold ? '#D97706' : mainColor);
+
+        this.ctx.fillStyle = bGrad;
+        this.ctx.strokeStyle = '#1E1B4B';
+        this.ctx.lineWidth = 2.5;
+
+        this.ctx.beginPath();
+        this.ctx.roundRect(-w/2, -h/2, w, h, r);
+        this.ctx.fill();
+        this.ctx.stroke();
+        this.ctx.shadowBlur = 0;
+
+        // Top Highlight Bevel
+        this.ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+        this.ctx.beginPath();
+        this.ctx.roundRect(-w/2 + 3, -h/2 + 3, w - 6, 8, [5, 5, 0, 0]);
+        this.ctx.fill();
+
+        // Planet Feature Decors
+        if (type.id === 'strawberry') {
+            // Saturn-like pink ring
+            this.ctx.strokeStyle = type.ringColor || '#EC4899';
+            this.ctx.lineWidth = 3;
+            this.ctx.beginPath();
+            this.ctx.ellipse(0, 0, w/2 + 6, 8, -0.2, 0, Math.PI * 2);
+            this.ctx.stroke();
+        } else if (type.id === 'melon') {
+            // Melon grid lines
+            this.ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+            this.ctx.lineWidth = 1.5;
+            this.ctx.beginPath();
+            this.ctx.moveTo(-w/4, -h/3); this.ctx.lineTo(w/4, h/3);
+            this.ctx.moveTo(w/4, -h/3); this.ctx.lineTo(-w/4, h/3);
+            this.ctx.stroke();
+        }
+
+        // Cute Face Drawing
+        this.ctx.fillStyle = '#1E1B4B';
+        if (type.face === 'star' || isGold) {
+            // Star Icon Center
+            this.drawStar(0, 0, 5, 10, 5, '#FFFFFF');
+        } else if (type.face === 'cute') {
+            // Eyes & Smile
+            this.ctx.beginPath();
+            this.ctx.arc(-8, -2, 2.5, 0, Math.PI * 2);
+            this.ctx.arc(8, -2, 2.5, 0, Math.PI * 2);
+            this.ctx.fill();
+            // Rosy cheeks
+            this.ctx.fillStyle = '#F472B6';
+            this.ctx.beginPath();
+            this.ctx.arc(-12, 3, 3, 0, Math.PI * 2);
+            this.ctx.arc(12, 3, 3, 0, Math.PI * 2);
+            this.ctx.fill();
+        } else {
+            // Winking / Happy Eyes
+            this.ctx.beginPath();
+            this.ctx.arc(-8, -2, 2.5, 0, Math.PI * 2);
+            this.ctx.fill();
+            this.ctx.strokeStyle = '#1E1B4B';
+            this.ctx.lineWidth = 2;
+            this.ctx.beginPath();
+            this.ctx.arc(8, -2, 3, Math.PI, 0);
+            this.ctx.stroke();
+        }
+
+        this.ctx.restore();
+    }
+
+    drawStar(cx, cy, spikes, outerRadius, innerRadius, color) {
+        let rot = Math.PI / 2 * 3;
+        let x = cx;
+        let y = cy;
+        let step = Math.PI / spikes;
+
+        this.ctx.fillStyle = color;
+        this.ctx.beginPath();
+        this.ctx.moveTo(cx, cy - outerRadius);
+        for (let i = 0; i < spikes; i++) {
+            x = cx + Math.cos(rot) * outerRadius;
+            y = cy + Math.sin(rot) * outerRadius;
+            this.ctx.lineTo(x, y);
+            rot += step;
+
+            x = cx + Math.cos(rot) * innerRadius;
+            y = cy + Math.sin(rot) * innerRadius;
+            this.ctx.lineTo(x, y);
+            rot += step;
+        }
+        this.ctx.lineTo(cx, cy - outerRadius);
+        this.ctx.closePath();
+        this.ctx.fill();
+    }
+
+    renderUFO() {
+        this.ctx.save();
+        this.ctx.translate(this.ufo.x, this.ufo.y);
+
+        // Cable hanging from top
+        this.ctx.strokeStyle = '#FCD34D';
+        this.ctx.lineWidth = 2;
+        this.ctx.beginPath();
+        this.ctx.moveTo(0, -100);
+        this.ctx.lineTo(0, -20);
+        this.ctx.stroke();
+
+        // Current block suspended inside claw if not dropped
+        if (!this.fallingBlock) {
+            this.renderBlock(0, 30, 44, 40, this.nextBlockType, this.nextBlockType.isGold);
+        }
+
+        // UFO Metallic Dome & Body
+        // Glass Dome
+        const glassGrad = this.ctx.createRadialGradient(0, -15, 2, 0, -15, 20);
+        glassGrad.addColorStop(0, '#E0F2FE');
+        glassGrad.addColorStop(1, '#38BDF8');
+        this.ctx.fillStyle = glassGrad;
+        this.ctx.beginPath();
+        this.ctx.arc(0, -10, 24, Math.PI, 0);
+        this.ctx.fill();
+
+        // Gold UFO Base Saucer
+        const ufoGrad = this.ctx.createLinearGradient(0, -10, 0, 15);
+        ufoGrad.addColorStop(0, '#FDE047');
+        ufoGrad.addColorStop(0.5, '#F59E0B');
+        ufoGrad.addColorStop(1, '#B45309');
+        this.ctx.fillStyle = ufoGrad;
+        this.ctx.strokeStyle = '#78350F';
+        this.ctx.lineWidth = 2.5;
+
+        this.ctx.beginPath();
+        this.ctx.ellipse(0, 0, this.ufo.width / 2, 16, 0, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        // Glowing Orbs on UFO
+        const lightColors = ['#EF4444', '#10B981', '#3B82F6', '#F59E0B'];
+        for (let i = -3; i <= 3; i += 2) {
+            this.ctx.fillStyle = lightColors[(Math.abs(i) + Math.floor(Date.now() / 200)) % 4];
+            this.ctx.beginPath();
+            this.ctx.arc(i * 12, 2, 3.5, 0, Math.PI * 2);
+            this.ctx.fill();
+        }
+
+        // Metallic Mechanical Claws
+        const clawAngle = this.ufo.clawOpen ? 0.4 : 0.1;
+        this.ctx.strokeStyle = '#CBD5E1';
+        this.ctx.lineWidth = 4;
+
+        // Left Claw
+        this.ctx.beginPath();
+        this.ctx.moveTo(-20, 8);
+        this.ctx.lineTo(-25 - clawAngle * 10, 25);
+        this.ctx.lineTo(-15, 42);
+        this.ctx.stroke();
+
+        // Right Claw
+        this.ctx.beginPath();
+        this.ctx.moveTo(20, 8);
+        this.ctx.lineTo(25 + clawAngle * 10, 25);
+        this.ctx.lineTo(15, 42);
+        this.ctx.stroke();
+
+        this.ctx.restore();
+    }
+
+    renderSpaceKong(x, y) {
+        this.ctx.save();
+        this.ctx.translate(x, y);
+
+        // Body & Suit (White Astronaut Suit)
+        this.ctx.fillStyle = '#F8FAFC';
+        this.ctx.strokeStyle = '#475569';
+        this.ctx.lineWidth = 2;
+
+        // Suit Body
+        this.ctx.beginPath();
+        this.ctx.roundRect(-16, -10, 32, 34, 10);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        // Chest Control Panel
+        this.ctx.fillStyle = '#CBD5E1';
+        this.ctx.fillRect(-8, 0, 16, 12);
+        this.ctx.fillStyle = '#EF4444';
+        this.ctx.fillRect(-6, 3, 4, 4);
+        this.ctx.fillStyle = '#3B82F6';
+        this.ctx.fillRect(2, 3, 4, 4);
+
+        // Monkey Head
+        this.ctx.fillStyle = '#78350F'; // Dark brown monkey fur
+        this.ctx.beginPath();
+        this.ctx.arc(0, -22, 16, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        // Face Skin Area
+        this.ctx.fillStyle = '#FDE047';
+        this.ctx.beginPath();
+        this.ctx.ellipse(0, -20, 11, 9, 0, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        // Eyes & Cute Nose
+        this.ctx.fillStyle = '#1E1B4B';
+        this.ctx.beginPath();
+        this.ctx.arc(-4, -22, 2, 0, Math.PI * 2);
+        this.ctx.arc(4, -22, 2, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        // Smile
+        this.ctx.strokeStyle = '#78350F';
+        this.ctx.lineWidth = 1.5;
+        this.ctx.beginPath();
+        this.ctx.arc(0, -19, 4, 0.2, Math.PI - 0.2);
+        this.ctx.stroke();
+
+        // Bubble Helmet Glass
+        const glassGrad = this.ctx.createRadialGradient(-5, -30, 2, 0, -22, 22);
+        glassGrad.addColorStop(0, 'rgba(255, 255, 255, 0.6)');
+        glassGrad.addColorStop(0.7, 'rgba(56, 189, 248, 0.3)');
+        glassGrad.addColorStop(1, 'rgba(56, 189, 248, 0.6)');
+        this.ctx.fillStyle = glassGrad;
+        this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+        this.ctx.lineWidth = 2;
+        this.ctx.beginPath();
+        this.ctx.arc(0, -22, 22, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        // Holding Banana in hand
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.beginPath();
+        this.ctx.ellipse(18, -12, 4, 10, 0.5, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        this.ctx.restore();
+    }
+
+    renderHUD() {
+        this.ctx.save();
+
+        // Top Cosmic Purple & Gold Header Container Banner
+        const hudY = 12;
+        const hudH = 92;
+        const hudW = 336;
+        const hudX = (LOGICAL_WIDTH - hudW) / 2;
+
+        // Container Shadow
+        this.ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        this.ctx.shadowBlur = 10;
+
+        // Outer Cosmic Purple Frame
+        this.ctx.fillStyle = '#6D28D9';
+        this.ctx.strokeStyle = '#FBBF24'; // Gold Border
+        this.ctx.lineWidth = 3.5;
+        this.ctx.beginPath();
+        this.ctx.roundRect(hudX, hudY, hudW, hudH, 18);
+        this.ctx.fill();
+        this.ctx.stroke();
+        this.ctx.shadowBlur = 0;
+
+        // Top Stage Ribbon Banner
+        this.ctx.fillStyle = '#7C3AED';
+        this.ctx.strokeStyle = '#FDE047';
+        this.ctx.lineWidth = 2;
+        this.ctx.beginPath();
+        this.ctx.roundRect(hudX + 90, hudY - 10, 156, 26, 12);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 13px sans-serif';
+        this.ctx.textAlign = 'center';
+        this.ctx.fillText(`STAGE ${this.stage}`, LOGICAL_WIDTH / 2, hudY + 7);
+
+        // Score Display
+        this.ctx.font = 'bold 15px sans-serif';
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.fillText(`SCORE: ${this.score.toLocaleString()}`, LOGICAL_WIDTH / 2 - 10, hudY + 33);
+
+        // Coins Badge Right
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.beginPath();
+        this.ctx.arc(hudX + hudW - 55, hudY + 30, 8, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.fillStyle = '#1E1B4B';
+        this.ctx.font = 'bold 10px sans-serif';
+        this.ctx.fillText('$', hudX + hudW - 55, hudY + 33);
+
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 13px sans-serif';
+        this.ctx.textAlign = 'left';
+        this.ctx.fillText(`x${this.coins}`, hudX + hudW - 44, hudY + 34);
+
+        // Height Meter Left (78m / 100m)
+        const currentH = this.getCurrentHeight();
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.6)';
+        this.ctx.beginPath();
+        this.ctx.roundRect(hudX + 16, hudY + 48, 140, 24, 12);
+        this.ctx.fill();
+
+        // Ruler Icon
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.font = '12px sans-serif';
+        this.ctx.fillText('📏', hudX + 22, hudY + 65);
+
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 12px sans-serif';
+        this.ctx.fillText(`${currentH}m / ${this.targetHeight}m`, hudX + 42, hudY + 65);
+
+        // FEVER Progress Bar Right
+        const feverX = hudX + 168;
+        const feverY = hudY + 48;
+        const feverW = 150;
+        const feverH = 24;
+
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.6)';
+        this.ctx.beginPath();
+        this.ctx.roundRect(feverX, feverY, feverW, feverH, 12);
+        this.ctx.fill();
+
+        // Rainbow Fill
+        const progress = Math.min(1.0, this.feverGauge / 100);
+        if (progress > 0) {
+            const rainbowGrad = this.ctx.createLinearGradient(feverX, 0, feverX + feverW, 0);
+            rainbowGrad.addColorStop(0, '#F472B6');
+            rainbowGrad.addColorStop(0.5, '#FACC15');
+            rainbowGrad.addColorStop(1, '#38BDF8');
+            this.ctx.fillStyle = rainbowGrad;
+            this.ctx.beginPath();
+            this.ctx.roundRect(feverX + 2, feverY + 2, (feverW - 4) * progress, feverH - 4, 10);
+            this.ctx.fill();
+        }
+
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'italic bold 12px sans-serif';
+        this.ctx.textAlign = 'center';
+        this.ctx.fillText(this.isFever ? '🔥 FEVER ACTIVE! 🔥' : 'FEVER!', feverX + feverW / 2, feverY + 16);
+
+        // Hearts / Lives Display
+        for (let i = 0; i < 3; i++) {
+            this.ctx.fillStyle = i < this.lives ? '#EF4444' : '#475569';
+            this.ctx.font = '14px sans-serif';
+            this.ctx.fillText('♥', hudX + 25 + i * 16, hudY + 34);
+        }
+
+        this.ctx.restore();
+    }
+
+    renderBottomPanel() {
+        this.ctx.save();
+        const panelY = 530;
+        const panelH = 110;
+
+        // Dark Navy Panel Container
+        this.ctx.fillStyle = '#0F172A';
+        this.ctx.strokeStyle = '#FBBF24';
+        this.ctx.lineWidth = 3;
+        this.ctx.beginPath();
+        this.ctx.roundRect(10, panelY, LOGICAL_WIDTH - 20, panelH, 24);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        // Booster 1: GRAVITY GLUE (Blue Circle Button)
+        this.renderCircularButton(85, panelY + 45, 28, '#38BDF8', '💧', 'GRAVITY', 'GLUE', `x${this.boosters.glue}`);
+
+        // Booster 2: SLOW UFO (Green Circle Button)
+        this.renderCircularButton(180, panelY + 45, 28, '#4ADE80', '⏱', 'SLOW', 'UFO', `x${this.boosters.slow}`);
+
+        // Booster 3: BANANA ROCKET (Yellow Circle Button)
+        this.renderCircularButton(275, panelY + 45, 28, '#FACC15', '🚀', 'BANANA', 'ROCKET', `x${this.boosters.rocket}`);
+
+        // Left Corner Pause Button
+        this.ctx.fillStyle = '#FEF08A';
+        this.ctx.beginPath();
+        this.ctx.roundRect(18, panelY + 65, 32, 32, 8);
+        this.ctx.fill();
+        this.ctx.fillStyle = '#78350F';
+        this.ctx.font = 'bold 12px sans-serif';
+        this.ctx.textAlign = 'center';
+        this.ctx.fillText('⏸', 34, panelY + 85);
+
+        // Right Corner Shop Button
+        this.ctx.fillStyle = '#F472B6';
+        this.ctx.beginPath();
+        this.ctx.roundRect(LOGICAL_WIDTH - 50, panelY + 65, 32, 32, 8);
+        this.ctx.fill();
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 12px sans-serif';
+        this.ctx.fillText('🛒', LOGICAL_WIDTH - 34, panelY + 85);
+
+        this.ctx.restore();
+    }
+
+    renderCircularButton(cx, cy, r, color, icon, line1, line2, badgeText) {
+        this.ctx.save();
+
+        // Button Outer Ring & Glow
+        this.ctx.shadowColor = color;
+        this.ctx.shadowBlur = 8;
+        this.ctx.fillStyle = color;
+        this.ctx.beginPath();
+        this.ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.shadowBlur = 0;
+
+        // Inner Circle
+        this.ctx.fillStyle = '#1E1B4B';
+        this.ctx.beginPath();
+        this.ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
+        this.ctx.fill();
+
+        // Center Icon
+        this.ctx.font = '18px sans-serif';
+        this.ctx.textAlign = 'center';
+        this.ctx.fillText(icon, cx, cy + 6);
+
+        // Badge Count
+        this.ctx.fillStyle = '#EF4444';
+        this.ctx.beginPath();
+        this.ctx.arc(cx + 18, cy + 18, 10, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 10px sans-serif';
+        this.ctx.fillText(badgeText, cx + 18, cy + 22);
+
+        // Button Labels Below
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 9px sans-serif';
+        this.ctx.fillText(line1, cx, cy + 38);
+        this.ctx.fillText(line2, cx, cy + 47);
+
+        this.ctx.restore();
+    }
+
+    renderParticlesAndPopups() {
+        // Particles
+        this.particles.forEach(p => {
+            this.ctx.fillStyle = p.color;
+            this.ctx.globalAlpha = p.alpha;
+            this.ctx.beginPath();
+            this.ctx.arc(p.x, p.y + this.cameraY, p.size, 0, Math.PI * 2);
+            this.ctx.fill();
+        });
+
+        // Text Popups
+        this.popups.forEach(pop => {
+            this.ctx.save();
+            this.ctx.globalAlpha = pop.alpha;
+            this.ctx.font = 'black bold 20px sans-serif';
+            this.ctx.textAlign = 'center';
+            this.ctx.strokeStyle = '#1E1B4B';
+            this.ctx.lineWidth = 4;
+            this.ctx.strokeText(pop.text, pop.x, pop.y + this.cameraY);
+            this.ctx.fillStyle = pop.color;
+            this.ctx.fillText(pop.text, pop.x, pop.y + this.cameraY);
+            this.ctx.restore();
+        });
+        this.ctx.globalAlpha = 1.0;
+    }
+
+    renderTitleScreen() {
+        this.ctx.save();
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        this.ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        // Big Game Logo
+        this.ctx.textAlign = 'center';
+        this.ctx.font = 'black bold 24px sans-serif';
+        this.ctx.strokeStyle = '#312E81';
+        this.ctx.lineWidth = 5;
+        this.ctx.strokeText('どっしん！スペースコングの', LOGICAL_WIDTH / 2, 180);
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.fillText('どっしん！スペースコングの', LOGICAL_WIDTH / 2, 180);
+
+        this.ctx.font = 'black bold 32px sans-serif';
+        this.ctx.strokeText('惑星タワー', LOGICAL_WIDTH / 2, 225);
+        this.ctx.fillStyle = '#38BDF8';
+        this.ctx.fillText('惑星タワー', LOGICAL_WIDTH / 2, 225);
+
+        // Mascot Space Kong Center
+        this.renderSpaceKong(LOGICAL_WIDTH / 2, 330);
+
+        // Start Button
+        const btnY = 440;
+        this.ctx.fillStyle = '#4ADE80';
+        this.ctx.strokeStyle = '#FFFFFF';
+        this.ctx.lineWidth = 3;
+        this.ctx.beginPath();
+        this.ctx.roundRect(80, btnY, 200, 54, 27);
+        this.ctx.fill();
+        this.ctx.stroke();
+
+        this.ctx.fillStyle = '#1E1B4B';
+        this.ctx.font = 'bold 22px sans-serif';
+        this.ctx.fillText('TAP TO START', LOGICAL_WIDTH / 2, btnY + 34);
+
+        // High Score
+        this.ctx.fillStyle = '#CBD5E1';
+        this.ctx.font = '14px sans-serif';
+        this.ctx.fillText(`HIGH SCORE: ${this.highScore.toLocaleString()}`, LOGICAL_WIDTH / 2, 530);
+
+        this.ctx.restore();
+    }
+
+    renderStageClearScreen() {
+        this.ctx.save();
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        this.ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        this.ctx.textAlign = 'center';
+        this.ctx.font = 'black bold 32px sans-serif';
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.fillText('STAGE CLEAR!', LOGICAL_WIDTH / 2, 220);
+
+        this.ctx.font = 'bold 18px sans-serif';
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.fillText(`到達高度: ${this.getCurrentHeight()}m`, LOGICAL_WIDTH / 2, 270);
+        this.ctx.fillText(`獲得スコア: ${this.score.toLocaleString()}`, LOGICAL_WIDTH / 2, 305);
+
+        // Next Stage Button
+        const btnY = 380;
+        this.ctx.fillStyle = '#38BDF8';
+        this.ctx.beginPath();
+        this.ctx.roundRect(80, btnY, 200, 50, 25);
+        this.ctx.fill();
+
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.font = 'bold 18px sans-serif';
+        this.ctx.fillText('NEXT STAGE ►', LOGICAL_WIDTH / 2, btnY + 32);
+
+        this.ctx.restore();
+    }
+
+    renderGameOverScreen() {
+        this.ctx.save();
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        this.ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        this.ctx.textAlign = 'center';
+        this.ctx.font = 'black bold 34px sans-serif';
+        this.ctx.fillStyle = '#EF4444';
+        this.ctx.fillText('GAME OVER', LOGICAL_WIDTH / 2, 220);
+
+        this.ctx.font = 'bold 18px sans-serif';
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.fillText(`最終高度: ${this.getCurrentHeight()}m`, LOGICAL_WIDTH / 2, 270);
+        this.ctx.fillText(`SCORE: ${this.score.toLocaleString()}`, LOGICAL_WIDTH / 2, 305);
+        this.ctx.fillText(`HIGH SCORE: ${this.highScore.toLocaleString()}`, LOGICAL_WIDTH / 2, 340);
+
+        // Retry Button
+        const btnY = 400;
+        this.ctx.fillStyle = '#FACC15';
+        this.ctx.beginPath();
+        this.ctx.roundRect(80, btnY, 200, 50, 25);
+        this.ctx.fill();
+
+        this.ctx.fillStyle = '#1E1B4B';
+        this.ctx.font = 'bold 20px sans-serif';
+        this.ctx.fillText('RETRY 🔄', LOGICAL_WIDTH / 2, btnY + 32);
+
+        this.ctx.restore();
+    }
+
+    renderPauseOverlay() {
+        this.ctx.save();
+        this.ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+        this.ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        this.ctx.textAlign = 'center';
+        this.ctx.font = 'bold 28px sans-serif';
+        this.ctx.fillStyle = '#FFFFFF';
+        this.ctx.fillText('PAUSED', LOGICAL_WIDTH / 2, 280);
+
+        this.ctx.font = '16px sans-serif';
+        this.ctx.fillText('画面をタップして再開', LOGICAL_WIDTH / 2, 330);
+        this.ctx.restore();
+    }
+
+    loop(timestamp) {
+        const dt = Math.min(0.05, (timestamp - this.lastTime) / 1000);
+        this.lastTime = timestamp;
+
+        if (this.state === 'PLAYING') {
+            this.update(dt);
+        }
+
+        this.render();
+        requestAnimationFrame((t) => this.loop(t));
+    }
+}
+
+// Start Game Instance on Load
+window.addEventListener('load', () => {
+    new Game();
+});
+</script>
+</body>
+</html>
