@@ -1,0 +1,1513 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ぶーん！おとどけドローン便</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0b1329;
+      font-family: 'Hiragino Kaku Gothic ProN', 'メイリオ', meiryo, sans-serif;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      touch-action: none;
+    }
+    #canvasContainer {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas {
+      background: #38BDF8;
+      box-shadow: 0 10px 35px rgba(0, 0, 0, 0.6);
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvasContainer">
+    <canvas id="gameCanvas"></canvas>
+  </div>
+
+<script>
+// --- CONSTANTS & CANVAS SETUP ---
+const LOGICAL_W = 360;
+const LOGICAL_H = 640;
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let dpr = 1;
+function resizeCanvas() {
+  const windowRatio = window.innerWidth / window.innerHeight;
+  const targetRatio = LOGICAL_W / LOGICAL_H;
+  let cssW, cssH;
+  if (windowRatio < targetRatio) {
+    cssW = window.innerWidth;
+    cssH = window.innerWidth / targetRatio;
+  } else {
+    cssH = window.innerHeight;
+    cssW = window.innerHeight * targetRatio;
+  }
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  
+  dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(LOGICAL_W * dpr);
+  canvas.height = Math.floor(LOGICAL_H * dpr);
+  ctx.imageSmoothingEnabled = true;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function getCanvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  const scaleX = LOGICAL_W / rect.width;
+  const scaleY = LOGICAL_H / rect.height;
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+// --- AUDIO SYSTEM (Web Audio API) ---
+class AudioController {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playTone(freq, type = 'sine', duration = 0.1, vol = 0.1, freqRamp = null) {
+    if (!this.ctx || this.muted) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+      if (freqRamp) {
+        osc.frequency.exponentialRampToValueAtTime(freqRamp, this.ctx.currentTime + duration);
+      }
+      gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      osc.stop(this.ctx.currentTime + duration);
+    } catch (e) {}
+  }
+  playCoin() {
+    this.playTone(987.77, 'sine', 0.08, 0.12, 1318.51);
+  }
+  playRing() {
+    this.playTone(523.25, 'triangle', 0.15, 0.15);
+    setTimeout(() => this.playTone(659.25, 'triangle', 0.15, 0.15), 60);
+    setTimeout(() => this.playTone(783.99, 'triangle', 0.25, 0.2), 120);
+  }
+  playJustRing() {
+    this.playTone(783.99, 'sine', 0.1, 0.2, 1046.50);
+    setTimeout(() => this.playTone(1046.50, 'sine', 0.1, 0.25), 80);
+    setTimeout(() => this.playTone(1318.51, 'sine', 0.3, 0.3), 160);
+  }
+  playHit() {
+    this.playTone(180, 'sawtooth', 0.2, 0.25, 40);
+  }
+  playBooster() {
+    this.playTone(300, 'sine', 0.25, 0.2, 800);
+  }
+  playFever() {
+    const notes = [523.25, 659.25, 783.99, 1046.50, 1318.51];
+    notes.forEach((n, i) => setTimeout(() => this.playTone(n, 'triangle', 0.2, 0.2), i * 70));
+  }
+  playClear() {
+    const notes = [523.25, 659.25, 783.99, 1046.50];
+    notes.forEach((n, i) => setTimeout(() => this.playTone(n, 'sine', 0.3, 0.25), i * 120));
+  }
+}
+const audio = new AudioController();
+
+// --- GAME STATES & GLOBAL VARIABLES ---
+const STATE_TITLE = 0;
+const STATE_PLAYING = 1;
+const STATE_PAUSED = 2;
+const STATE_CLEAR = 3;
+const STATE_GAMEOVER = 4;
+const STATE_SHOP = 5;
+
+let gameState = STATE_TITLE;
+let gameTime = 0;
+let stage = 1;
+let score = 0;
+let coins = 0;
+let totalCoins = parseInt(localStorage.getItem('drone_coins') || '0', 10);
+let highScore = parseInt(localStorage.getItem('drone_highscore') || '0', 10);
+
+let distance = 0;
+const STAGE_MAX_DIST = 1800;
+let battery = 100;
+const MAX_BATTERY = 100;
+let feverMeter = 0;
+const MAX_FEVER = 100;
+let isFever = false;
+let feverTimer = 0;
+let justCombo = 0;
+let hearts = 3;
+
+// Booster Active States
+let batteryMaxActiveTimer = 0;
+let shieldActiveTimer = 0;
+let autopilotActiveTimer = 0;
+
+// Booster Cooldowns (in seconds)
+let batteryMaxCD = 0;
+let shieldCD = 0;
+let autopilotCD = 0;
+
+// Player Upgrades (Shop)
+let upgBatteryLvl = parseInt(localStorage.getItem('drone_upg_bat') || '1', 10);
+let upgShieldLvl = parseInt(localStorage.getItem('drone_upg_shd') || '1', 10);
+
+// --- DRONE CHARACTER ---
+const drone = {
+  x: 85,
+  y: 260,
+  vy: 0,
+  gravity: 0.28,
+  lift: -0.62,
+  radius: 20,
+  angle: 0,
+  propAngle: 0,
+  isRising: false,
+  invulnerableTimer: 0
+};
+
+// --- OBJECT LISTS & PARTICLES ---
+let rings = [];
+let coinItems = [];
+let obstacles = []; // Crows & Balloons
+let popups = [];
+let particles = [];
+let cityBuildings = [];
+let cloudList = [];
+let helipadBuilding = null;
+
+// --- INITIALIZATION ---
+function initCity() {
+  cityBuildings = [];
+  const bgColors = ['#FBCFE8', '#A7F3D0', '#FEF3C7', '#BAE6FD', '#E9D5FF'];
+  let curX = -50;
+  while (curX < LOGICAL_W + 150) {
+    const w = 45 + Math.random() * 35;
+    const h = 120 + Math.random() * 180;
+    const color = bgColors[Math.floor(Math.random() * bgColors.length)];
+    cityBuildings.push({ x: curX, w, h, color, windows: Math.random() > 0.3 });
+    curX += w + 8;
+  }
+
+  cloudList = [];
+  for (let i = 0; i < 5; i++) {
+    cloudList.push({
+      x: Math.random() * LOGICAL_W,
+      y: 40 + Math.random() * 120,
+      scale: 0.6 + Math.random() * 0.5,
+      speed: 0.2 + Math.random() * 0.3
+    });
+  }
+}
+
+function resetGame(newStage = 1) {
+  stage = newStage;
+  score = (stage === 1) ? 0 : score;
+  distance = 0;
+  battery = MAX_BATTERY;
+  feverMeter = 0;
+  isFever = false;
+  feverTimer = 0;
+  justCombo = 0;
+  hearts = 3;
+  
+  batteryMaxActiveTimer = 0;
+  shieldActiveTimer = 0;
+  autopilotActiveTimer = 0;
+  batteryMaxCD = 0;
+  shieldCD = 0;
+  autopilotCD = 0;
+
+  drone.y = 250;
+  drone.vy = 0;
+  drone.angle = 0;
+  drone.invulnerableTimer = 0;
+
+  rings = [];
+  coinItems = [];
+  obstacles = [];
+  popups = [];
+  particles = [];
+  helipadBuilding = null;
+
+  spawnInitialObjects();
+}
+
+function spawnInitialObjects() {
+  let spawnX = 350;
+  for (let i = 0; i < 15; i++) {
+    spawnX += 140 + Math.random() * 60;
+    if (spawnX > STAGE_MAX_DIST - 200) break;
+
+    // Golden Ring
+    const ry = 140 + Math.random() * 260;
+    rings.push({ x: spawnX, y: ry, radius: 26, passed: false });
+
+    // Coins around or in lines
+    if (Math.random() < 0.6) {
+      const coinY = ry + (Math.random() < 0.5 ? -40 : 40);
+      for (let c = 0; c < 3; c++) {
+        coinItems.push({ x: spawnX + c * 22, y: coinY, collected: false });
+      }
+    }
+
+    // Obstacles
+    if (Math.random() < 0.65) {
+      const obsX = spawnX + 70 + Math.random() * 30;
+      const obsY = 120 + Math.random() * 300;
+      const type = Math.random() < 0.55 ? 'crow' : 'balloon';
+      const balloonColors = ['#F43F5E', '#06B6D4', '#FACC15', '#10B981'];
+      obstacles.push({
+        x: obsX,
+        y: obsY,
+        baseY: obsY,
+        type: type,
+        color: type === 'balloon' ? balloonColors[Math.floor(Math.random() * balloonColors.length)] : null,
+        vy: type === 'crow' ? (Math.random() - 0.5) * 1.5 : (Math.random() - 0.5) * 0.8,
+        alive: true
+      });
+    }
+  }
+
+  // Helipad at the end
+  helipadBuilding = {
+    x: STAGE_MAX_DIST,
+    w: 160,
+    h: 220,
+    landed: false
+  };
+}
+
+// --- PARTICLES & POPUPS ---
+function addSparkles(x, y, count = 8, color = '#FACC15') {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1.0,
+      decay: 0.02 + Math.random() * 0.03,
+      size: 3 + Math.random() * 4,
+      color
+    });
+  }
+}
+
+function addConfetti(x, y, count = 25) {
+  const colors = ['#EF4444', '#3B82F6', '#10B981', '#FACC15', '#EC4899', '#8B5CF6'];
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: -2 - Math.random() * 5,
+      life: 1.0,
+      decay: 0.015,
+      size: 5 + Math.random() * 4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      rot: Math.random() * Math.PI,
+      rotSpeed: (Math.random() - 0.5) * 0.2
+    });
+  }
+}
+
+function addPopup(text, x, y, color = '#FFFFFF', isBig = false) {
+  popups.push({ text, x, y, vy: -1.2, life: 1.0, color, isBig });
+}
+
+// --- INPUT HANDLING ---
+let isInputActive = false;
+
+function handleTouchStart(e) {
+  audio.init();
+  const pos = getCanvasPos(e);
+  
+  if (gameState === STATE_TITLE) {
+    if (pos.y > 480 && pos.y < 540) {
+      gameState = STATE_SHOP;
+      audio.playCoin();
+      return;
+    }
+    resetGame(1);
+    gameState = STATE_PLAYING;
+    audio.playBooster();
+    return;
+  }
+
+  if (gameState === STATE_SHOP) {
+    handleShopClick(pos);
+    return;
+  }
+
+  if (gameState === STATE_GAMEOVER || gameState === STATE_CLEAR) {
+    if (pos.y > 420 && pos.y < 490) {
+      if (gameState === STATE_CLEAR) {
+        resetGame(stage + 1);
+      } else {
+        resetGame(1);
+      }
+      gameState = STATE_PLAYING;
+      audio.playBooster();
+    }
+    return;
+  }
+
+  if (gameState === STATE_PAUSED) {
+    gameState = STATE_PLAYING;
+    return;
+  }
+
+  if (gameState === STATE_PLAYING) {
+    // Check Bottom HUD Buttons Click (y > 525)
+    if (pos.y >= 520) {
+      handleBottomHUDClick(pos);
+      return;
+    }
+    isInputActive = true;
+    drone.isRising = true;
+  }
+}
+
+function handleTouchEnd(e) {
+  isInputActive = false;
+  drone.isRising = false;
+}
+
+window.addEventListener('pointerdown', handleTouchStart);
+window.addEventListener('pointerup', handleTouchEnd);
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    audio.init();
+    if (gameState === STATE_PLAYING) {
+      drone.isRising = true;
+    } else if (gameState === STATE_TITLE) {
+      resetGame(1);
+      gameState = STATE_PLAYING;
+    }
+  } else if (e.code === 'KeyP') {
+    if (gameState === STATE_PLAYING) gameState = STATE_PAUSED;
+    else if (gameState === STATE_PAUSED) gameState = STATE_PLAYING;
+  } else if (e.code === 'Digit1') activateBatteryMax();
+  else if (e.code === 'Digit2') activateShield();
+  else if (e.code === 'Digit3') activateAutopilot();
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    drone.isRising = false;
+  }
+});
+
+function handleBottomHUDClick(pos) {
+  // PAUSE button (left: x 15..55)
+  if (pos.x >= 10 && pos.x <= 55 && pos.y >= 580) {
+    gameState = STATE_PAUSED;
+    audio.playCoin();
+    return;
+  }
+  // SHOP button (right: x 305..350)
+  if (pos.x >= 305 && pos.x <= 350 && pos.y >= 580) {
+    gameState = STATE_SHOP;
+    audio.playCoin();
+    return;
+  }
+  // Booster 1: BATTERY MAX (x 70..130)
+  if (pos.x >= 65 && pos.x <= 135 && pos.y >= 535 && pos.y <= 615) {
+    activateBatteryMax();
+    return;
+  }
+  // Booster 2: WIND SHIELD (x 145..215)
+  if (pos.x >= 145 && pos.x <= 215 && pos.y >= 535 && pos.y <= 615) {
+    activateShield();
+    return;
+  }
+  // Booster 3: AUTOPILOT (x 225..295)
+  if (pos.x >= 225 && pos.x <= 295 && pos.y >= 535 && pos.y <= 615) {
+    activateAutopilot();
+    return;
+  }
+}
+
+function handleShopClick(pos) {
+  // Close Shop
+  if (pos.x > 300 && pos.y < 120) {
+    gameState = STATE_TITLE;
+    return;
+  }
+  // Upgrade Battery (Cost 50 coins)
+  if (pos.y > 220 && pos.y < 280) {
+    if (totalCoins >= 50 && upgBatteryLvl < 5) {
+      totalCoins -= 50;
+      upgBatteryLvl++;
+      localStorage.setItem('drone_coins', totalCoins);
+      localStorage.setItem('drone_upg_bat', upgBatteryLvl);
+      audio.playJustRing();
+    }
+  }
+  // Upgrade Shield (Cost 60 coins)
+  if (pos.y > 320 && pos.y < 380) {
+    if (totalCoins >= 60 && upgShieldLvl < 5) {
+      totalCoins -= 60;
+      upgShieldLvl++;
+      localStorage.setItem('drone_coins', totalCoins);
+      localStorage.setItem('drone_upg_shd', upgShieldLvl);
+      audio.playJustRing();
+    }
+  }
+}
+
+function activateBatteryMax() {
+  if (gameState !== STATE_PLAYING || batteryMaxCD > 0) return;
+  battery = Math.min(MAX_BATTERY, battery + 50);
+  batteryMaxActiveTimer = 5.0 + (upgBatteryLvl - 1) * 0.8;
+  batteryMaxCD = 18.0;
+  audio.playBooster();
+  addPopup("BATTERY MAX!", drone.x, drone.y - 30, '#22C55E', true);
+  addSparkles(drone.x, drone.y, 15, '#22C55E');
+}
+
+function activateShield() {
+  if (gameState !== STATE_PLAYING || shieldCD > 0) return;
+  shieldActiveTimer = 5.0 + (upgShieldLvl - 1) * 0.8;
+  shieldCD = 20.0;
+  audio.playBooster();
+  addPopup("WIND SHIELD!", drone.x, drone.y - 30, '#3B82F6', true);
+  addSparkles(drone.x, drone.y, 15, '#3B82F6');
+}
+
+function activateAutopilot() {
+  if (gameState !== STATE_PLAYING || autopilotCD > 0) return;
+  autopilotActiveTimer = 4.0;
+  autopilotCD = 22.0;
+  audio.playBooster();
+  addPopup("AUTOPILOT!", drone.x, drone.y - 30, '#FACC15', true);
+  addSparkles(drone.x, drone.y, 15, '#FACC15');
+}
+
+// --- UPDATE LOOP ---
+function update(dt) {
+  gameTime += dt;
+
+  if (gameState !== STATE_PLAYING) return;
+
+  const currentSpeed = (isFever ? 4.5 : 2.5) + (stage - 1) * 0.3;
+  distance += currentSpeed;
+
+  // Timers
+  if (batteryMaxCD > 0) batteryMaxCD = Math.max(0, batteryMaxCD - dt);
+  if (shieldCD > 0) shieldCD = Math.max(0, shieldCD - dt);
+  if (autopilotCD > 0) autopilotCD = Math.max(0, autopilotCD - dt);
+
+  if (batteryMaxActiveTimer > 0) batteryMaxActiveTimer -= dt;
+  if (shieldActiveTimer > 0) shieldActiveTimer -= dt;
+  if (autopilotActiveTimer > 0) autopilotActiveTimer -= dt;
+
+  if (drone.invulnerableTimer > 0) drone.invulnerableTimer -= dt;
+
+  // FEVER Mode Logic
+  if (isFever) {
+    feverTimer -= dt;
+    if (feverTimer <= 0) {
+      isFever = false;
+      feverMeter = 0;
+      addPopup("FEVER END", drone.x, drone.y - 30, '#FFFFFF');
+    }
+  } else if (feverMeter >= MAX_FEVER) {
+    isFever = true;
+    feverTimer = 10.0;
+    audio.playFever();
+    addPopup("SUPER TURBO FEVER!", LOGICAL_W / 2, 200, '#FACC15', true);
+    addConfetti(LOGICAL_W / 2, 200, 30);
+  }
+
+  // Battery Drain
+  if (!isFever && batteryMaxActiveTimer <= 0) {
+    battery -= dt * 3.5;
+    if (battery <= 0) {
+      battery = 0;
+      triggerGameOver("BATTERY EMPTY!");
+      return;
+    }
+  }
+
+  // Drone Controls & Autopilot Guidance
+  if (autopilotActiveTimer > 0) {
+    // Find target (nearest ring or coin)
+    let targetY = 250;
+    let nearestDist = 999;
+    rings.forEach(r => {
+      if (!r.passed && r.x > drone.x && r.x < drone.x + 200) {
+        const d = r.x - drone.x;
+        if (d < nearestDist) { nearestDist = d; targetY = r.y; }
+      }
+    });
+    if (nearestDist === 999) {
+      coinItems.forEach(c => {
+        if (!c.collected && c.x > drone.x && c.x < drone.x + 200) {
+          const d = c.x - drone.x;
+          if (d < nearestDist) { nearestDist = d; targetY = c.y; }
+        }
+      });
+    }
+    drone.y += (targetY - drone.y) * 0.1;
+    drone.vy = 0;
+  } else {
+    // Normal Manual Controls
+    if (drone.isRising) {
+      drone.vy += drone.lift;
+    } else {
+      drone.vy += drone.gravity;
+    }
+    drone.vy = Math.max(-6, Math.min(6, drone.vy));
+    drone.y += drone.vy;
+  }
+
+  // Boundary Checks
+  if (drone.y < 35) {
+    drone.y = 35;
+    drone.vy = 0;
+  } else if (drone.y > 510) {
+    drone.y = 510;
+    drone.vy = -2;
+    if (drone.invulnerableTimer <= 0 && !isFever) {
+      hearts--;
+      audio.playHit();
+      drone.invulnerableTimer = 1.0;
+      if (hearts <= 0) {
+        triggerGameOver("CRASHED!");
+        return;
+      }
+    }
+  }
+
+  drone.angle = drone.vy * 0.06;
+  drone.propAngle += 0.4;
+
+  // Move parallax cityscape & clouds
+  cityBuildings.forEach(b => {
+    b.x -= currentSpeed * 0.4;
+    if (b.x + b.w < -60) b.x += LOGICAL_W + 180;
+  });
+  cloudList.forEach(c => {
+    c.x -= c.speed;
+    if (c.x < -60) c.x = LOGICAL_W + 60;
+  });
+
+  // Update Rings & Check Collisions
+  rings.forEach(r => {
+    r.x -= currentSpeed;
+    if (!r.passed && Math.abs(r.x - drone.x) < 22) {
+      const distY = Math.abs(r.y - drone.y);
+      if (distY < r.radius) {
+        r.passed = true;
+        battery = Math.min(MAX_BATTERY, battery + 20);
+        feverMeter = Math.min(MAX_FEVER, feverMeter + 15);
+
+        if (distY < 12) {
+          // JUST RING!
+          justCombo++;
+          const comboMult = justCombo >= 3 ? 3.0 : (1.0 + justCombo * 0.5);
+          const pts = Math.floor(300 * comboMult * (isFever ? 3 : 1));
+          score += pts;
+          audio.playJustRing();
+          addPopup(`JUST RING! +${pts}`, r.x, r.y - 20, '#FACC15', true);
+          addSparkles(r.x, r.y, 16, '#FBBF24');
+        } else {
+          // Normal Ring
+          justCombo = 0;
+          const pts = 100 * (isFever ? 3 : 1);
+          score += pts;
+          audio.playRing();
+          addPopup(`+${pts}`, r.x, r.y - 15, '#38BDF8');
+          addSparkles(r.x, r.y, 8, '#38BDF8');
+        }
+      }
+    }
+  });
+
+  // Magnet effect during Autopilot or FEVER
+  const isMagnet = autopilotActiveTimer > 0 || isFever;
+
+  // Update Coins
+  coinItems.forEach(c => {
+    c.x -= currentSpeed;
+    if (isMagnet && !c.collected && Math.abs(c.x - drone.x) < 120) {
+      c.y += (drone.y - c.y) * 0.15;
+      c.x += (drone.x - c.x) * 0.15;
+    }
+    if (!c.collected && Math.hypot(c.x - drone.x, c.y - drone.y) < 24) {
+      c.collected = true;
+      coins++;
+      totalCoins++;
+      score += 50 * (isFever ? 3 : 1);
+      feverMeter = Math.min(MAX_FEVER, feverMeter + 5);
+      localStorage.setItem('drone_coins', totalCoins);
+      audio.playCoin();
+      addSparkles(c.x, c.y, 6, '#FACC15');
+    }
+  });
+
+  // Update Obstacles (Crows & Balloons)
+  obstacles.forEach(o => {
+    o.x -= currentSpeed;
+    if (o.type === 'crow') {
+      o.y += Math.sin(gameTime * 4 + o.x * 0.02) * 1.2;
+    } else {
+      o.y += o.vy;
+      if (o.y < 80 || o.y > 480) o.vy *= -1;
+    }
+
+    if (o.alive && Math.hypot(o.x - drone.x, o.y - drone.y) < 22) {
+      if (isFever || shieldActiveTimer > 0) {
+        // Destroy obstacle!
+        o.alive = false;
+        score += 200;
+        audio.playHit();
+        addSparkles(o.x, o.y, 12, '#EF4444');
+        addPopup("BLAST!", o.x, o.y, '#EF4444');
+      } else if (drone.invulnerableTimer <= 0) {
+        hearts--;
+        drone.invulnerableTimer = 1.2;
+        audio.playHit();
+        addPopup("OOUCH!", drone.x, drone.y - 20, '#EF4444', true);
+        addSparkles(drone.x, drone.y, 10, '#EF4444');
+        if (hearts <= 0) {
+          triggerGameOver("DESTROYED!");
+        }
+      }
+    }
+  });
+
+  // Helipad Destination Arrival
+  if (helipadBuilding) {
+    helipadBuilding.x -= currentSpeed;
+    if (helipadBuilding.x <= drone.x + 10 && !helipadBuilding.landed) {
+      helipadBuilding.landed = true;
+      gameState = STATE_CLEAR;
+      audio.playClear();
+      addConfetti(LOGICAL_W / 2, 250, 40);
+      if (score > highScore) {
+        highScore = score;
+        localStorage.setItem('drone_highscore', highScore);
+      }
+    }
+  }
+
+  // Update Popups & Particles
+  popups.forEach(p => { p.y += p.vy; p.life -= 0.02; });
+  popups = popups.filter(p => p.life > 0);
+
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+    if (p.rot !== undefined) p.rot += p.rotSpeed;
+  });
+  particles = particles.filter(p => p.life > 0);
+}
+
+function triggerGameOver(reason) {
+  gameState = STATE_GAMEOVER;
+  audio.playHit();
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('drone_highscore', highScore);
+  }
+}
+
+// --- RENDER ENGINE ---
+function render() {
+  ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  drawSkyBackground();
+  drawCityscape();
+  drawHelipadBuilding();
+  drawRingsAndCollectibles();
+  drawObstacles();
+  drawParticles();
+  drawDroneCharacter();
+  drawPopups();
+  drawTopHUD();
+  drawBottomHUD();
+
+  if (gameState === STATE_TITLE) drawTitleOverlay();
+  if (gameState === STATE_PAUSED) drawPauseOverlay();
+  if (gameState === STATE_CLEAR) drawClearOverlay();
+  if (gameState === STATE_GAMEOVER) drawGameOverOverlay();
+  if (gameState === STATE_SHOP) drawShopOverlay();
+}
+
+// --- DRAWING HELPER FUNCTIONS ---
+function drawSkyBackground() {
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, LOGICAL_H);
+  skyGrad.addColorStop(0, '#38BDF8');
+  skyGrad.addColorStop(0.6, '#BAE6FD');
+  skyGrad.addColorStop(1, '#FEF3C7');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  // Soft Clouds
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  cloudList.forEach(c => {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 20 * c.scale, 0, Math.PI * 2);
+    ctx.arc(c.x + 15 * c.scale, c.y - 10 * c.scale, 16 * c.scale, 0, Math.PI * 2);
+    ctx.arc(c.x + 30 * c.scale, c.y, 18 * c.scale, 0, Math.PI * 2);
+    ctx.fill();
+    // Cute face on cloud
+    ctx.fillStyle = '#94A3B8';
+    ctx.beginPath();
+    ctx.arc(c.x + 10 * c.scale, c.y - 2 * c.scale, 2 * c.scale, 0, Math.PI * 2);
+    ctx.arc(c.x + 20 * c.scale, c.y - 2 * c.scale, 2 * c.scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  });
+}
+
+function drawCityscape() {
+  // Distant skyline (Tokyo Tower silhouette)
+  ctx.fillStyle = 'rgba(244, 114, 182, 0.35)';
+  ctx.beginPath();
+  ctx.moveTo(240, 520); ctx.lineTo(255, 300); ctx.lineTo(260, 300); ctx.lineTo(275, 520);
+  ctx.fill();
+
+  // Buildings
+  cityBuildings.forEach(b => {
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, 525 - b.h, b.w, b.h);
+
+    // Roof & Border
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    ctx.fillRect(b.x, 525 - b.h, b.w, 8);
+
+    // Windows grid
+    if (b.windows) {
+      ctx.fillStyle = '#FFFFFF';
+      for (let wx = b.x + 6; wx < b.x + b.w - 10; wx += 12) {
+        for (let wy = 525 - b.h + 18; wy < 510; wy += 20) {
+          ctx.fillRect(wx, wy, 6, 10);
+        }
+      }
+    }
+  });
+}
+
+function drawHelipadBuilding() {
+  if (!helipadBuilding) return;
+  const b = helipadBuilding;
+  ctx.fillStyle = '#F472B6';
+  ctx.fillRect(b.x, 525 - b.h, b.w, b.h);
+
+  // Roof landing pad
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(b.x + 10, 525 - b.h - 12, b.w - 20, 12);
+
+  // Helipad Yellow Ring & H mark
+  const padX = b.x + b.w / 2;
+  const padY = 525 - b.h - 6;
+
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(padX, padY, 24, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('H', padX, padY + 7);
+
+  // Checkered Flags
+  ctx.fillStyle = '#000';
+  ctx.fillRect(b.x + 20, padY - 35, 3, 30);
+  ctx.fillRect(b.x + b.w - 23, padY - 35, 3, 30);
+  ctx.fillStyle = '#FFF';
+  ctx.fillRect(b.x + 23, padY - 35, 14, 10);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(b.x + 23, padY - 35, 7, 5);
+  ctx.fillRect(b.x + 30, padY - 30, 7, 5);
+}
+
+function drawRingsAndCollectibles() {
+  // Golden Rings
+  rings.forEach(r => {
+    if (r.passed) return;
+    ctx.save();
+    ctx.translate(r.x, r.y);
+
+    // Rainbow Trail Ribbon attached to ring
+    const rainGrad = ctx.createLinearGradient(-40, 0, 0, 0);
+    rainGrad.addColorStop(0, 'rgba(239, 68, 68, 0.4)');
+    rainGrad.addColorStop(0.3, 'rgba(250, 204, 21, 0.4)');
+    rainGrad.addColorStop(0.6, 'rgba(16, 185, 129, 0.4)');
+    rainGrad.addColorStop(1, 'rgba(59, 130, 246, 0.4)');
+    ctx.fillStyle = rainGrad;
+    ctx.fillRect(-60, -r.radius, 60, r.radius * 2);
+
+    // Golden Ring Torus
+    ctx.lineWidth = 8;
+    const ringGrad = ctx.createLinearGradient(-r.radius, -r.radius, r.radius, r.radius);
+    ringGrad.addColorStop(0, '#FEF08A');
+    ringGrad.addColorStop(0.5, '#F59E0B');
+    ringGrad.addColorStop(1, '#B45309');
+    ctx.strokeStyle = ringGrad;
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r.radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner Shine
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0, 0, r.radius - 3, -Math.PI * 0.25, Math.PI * 0.25);
+    ctx.stroke();
+
+    ctx.restore();
+  });
+
+  // Coin Items
+  coinItems.forEach(c => {
+    if (c.collected) return;
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.fillStyle = '#FACC15';
+    ctx.beginPath();
+    ctx.arc(0, 0, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('$', 0, 3);
+    ctx.restore();
+  });
+}
+
+function drawObstacles() {
+  obstacles.forEach(o => {
+    if (!o.alive) return;
+    ctx.save();
+    ctx.translate(o.x, o.y);
+
+    if (o.type === 'crow') {
+      // Angry Black Crow
+      ctx.fillStyle = '#1F2937';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Wing animation
+      const wingY = Math.sin(gameTime * 12) * 8;
+      ctx.beginPath();
+      ctx.moveTo(-4, -2);
+      ctx.lineTo(-12, -12 + wingY);
+      ctx.lineTo(2, -4);
+      ctx.fill();
+
+      // Angry Eye & Eyebrow
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(4, -3, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.arc(5, -3, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eyebrow
+      ctx.strokeStyle = '#1F2937';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(1, -8);
+      ctx.lineTo(8, -5);
+      ctx.stroke();
+
+      // Beak
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.moveTo(10, -2);
+      ctx.lineTo(18, 1);
+      ctx.lineTo(10, 4);
+      ctx.fill();
+    } else {
+      // Shiny Floating Balloon
+      ctx.fillStyle = o.color;
+      ctx.beginPath();
+      ctx.ellipse(0, -4, 11, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Highlight sheen
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      ctx.beginPath();
+      ctx.ellipse(-4, -9, 3, 5, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Knot & String
+      ctx.fillStyle = o.color;
+      ctx.beginPath();
+      ctx.moveTo(-2, 10); ctx.lineTo(2, 10); ctx.lineTo(0, 13);
+      ctx.fill();
+
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 13);
+      ctx.quadraticCurveTo(5, 20, -2, 28);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  });
+}
+
+function drawDroneCharacter() {
+  ctx.save();
+  ctx.translate(drone.x, drone.y);
+  ctx.rotate(drone.angle);
+
+  // Invulnerability flashing
+  if (drone.invulnerableTimer > 0 && Math.floor(gameTime * 20) % 2 === 0) {
+    ctx.globalAlpha = 0.4;
+  }
+
+  // FEVER / Booster Aura Visuals
+  if (isFever) {
+    // Rainbow Jet Flame Trail
+    const flameGrad = ctx.createLinearGradient(-40, 0, -15, 0);
+    flameGrad.addColorStop(0, 'rgba(239,68,68,0.8)');
+    flameGrad.addColorStop(0.5, 'rgba(250,204,21,0.8)');
+    flameGrad.addColorStop(1, 'rgba(59,130,246,0)');
+    ctx.fillStyle = flameGrad;
+    ctx.beginPath();
+    ctx.moveTo(-15, -8);
+    ctx.lineTo(-45 + Math.random() * 8, 0);
+    ctx.lineTo(-15, 8);
+    ctx.fill();
+  }
+
+  if (shieldActiveTimer > 0 || isFever) {
+    // Glowing Shield Bubble
+    ctx.strokeStyle = isFever ? '#FACC15' : '#3B82F6';
+    ctx.lineWidth = 3;
+    ctx.fillStyle = isFever ? 'rgba(250,204,21,0.2)' : 'rgba(59,130,246,0.2)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Drone Arms & Motors
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(-22, -12); ctx.lineTo(22, 12);
+  ctx.moveTo(-22, 12); ctx.lineTo(22, -12);
+  ctx.stroke();
+
+  // Spinning Propeller Blades
+  const bladeW = Math.cos(drone.propAngle) * 18;
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.7)';
+  ctx.lineWidth = 2;
+  [[-22, -12], [22, -12], [-22, 12], [22, 12]].forEach(([px, py]) => {
+    ctx.beginPath();
+    ctx.ellipse(px, py, Math.abs(bladeW) + 2, 3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // White Helmet Body
+  const bodyGrad = ctx.createLinearGradient(-12, -12, 12, 12);
+  bodyGrad.addColorStop(0, '#FFFFFF');
+  bodyGrad.addColorStop(1, '#CBD5E1');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.arc(0, -2, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Blue Visor / Goggles
+  ctx.fillStyle = '#2563EB';
+  ctx.beginPath();
+  ctx.ellipse(4, -4, 10, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#60A5FA';
+  ctx.beginPath();
+  ctx.ellipse(6, -6, 4, 2.5, -0.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cute Smile & Blush
+  ctx.fillStyle = '#F472B6';
+  ctx.beginPath();
+  ctx.arc(-2, 4, 3, 0, Math.PI * 2);
+  ctx.arc(10, 4, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Present Box (Carried underneath)
+  ctx.fillStyle = '#D97706';
+  ctx.fillRect(-10, 10, 20, 16);
+  ctx.fillStyle = '#FEF3C7';
+  ctx.fillRect(-8, 12, 16, 12);
+
+  // Red Ribbon & Bow on Gift Box
+  ctx.fillStyle = '#EF4444';
+  ctx.fillRect(-3, 10, 6, 16);
+  ctx.fillRect(-10, 15, 20, 5);
+  // Bow
+  ctx.beginPath();
+  ctx.arc(-4, 9, 3, 0, Math.PI * 2);
+  ctx.arc(4, 9, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawPopups() {
+  popups.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1.0, p.life * 1.5);
+    ctx.font = p.isBig ? '900 22px sans-serif' : 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 4;
+    ctx.strokeText(p.text, p.x, p.y);
+
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.restore();
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.translate(p.x, p.y);
+    if (p.rot) ctx.rotate(p.rot);
+    ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
+    ctx.restore();
+  });
+}
+
+// --- HUD & UI RENDERING ---
+function drawTopHUD() {
+  // Top Sky Blue Banner Ribbon
+  const ribGrad = ctx.createLinearGradient(0, 0, 0, 55);
+  ribGrad.addColorStop(0, '#0284C7');
+  ribGrad.addColorStop(1, '#38BDF8');
+  ctx.fillStyle = ribGrad;
+
+  ctx.beginPath();
+  ctx.moveTo(10, 10);
+  ctx.lineTo(LOGICAL_W - 10, 10);
+  ctx.lineTo(LOGICAL_W - 20, 50);
+  ctx.lineTo(20, 50);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // STAGE Badge Left
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath();
+  ctx.arc(42, 28, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFF';
+  ctx.font = '900 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('STAGE', 42, 24);
+  ctx.font = '900 15px sans-serif';
+  ctx.fillText(stage, 42, 38);
+
+  // Score Center Typography
+  ctx.font = '900 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.strokeStyle = '#78350F';
+  ctx.lineWidth = 4;
+  ctx.strokeText(`SCORE: ${score.toLocaleString()}`, 175, 36);
+  ctx.fillStyle = '#FDE047';
+  ctx.fillText(`SCORE: ${score.toLocaleString()}`, 175, 36);
+
+  // Coins Counter Right
+  ctx.fillStyle = '#FACC15';
+  ctx.beginPath(); ctx.arc(285, 30, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.fillText(`×${coins}`, 297, 35);
+
+  // Hearts Display (Top Left below ribbon)
+  for (let h = 0; h < 3; h++) {
+    ctx.fillStyle = h < hearts ? '#EF4444' : '#64748B';
+    ctx.font = '16px sans-serif';
+    ctx.fillText('♥', 20 + h * 16, 70);
+  }
+
+  // Battery Bar (Capsule Container)
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath();
+  ctx.roundRect(75, 60, 210, 16, 8);
+  ctx.fill();
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const batPct = Math.max(0, battery / MAX_BATTERY);
+  const batGrad = ctx.createLinearGradient(75, 0, 285, 0);
+  batGrad.addColorStop(0, '#22C55E');
+  batGrad.addColorStop(1, '#4ADE80');
+  ctx.fillStyle = batGrad;
+  ctx.beginPath();
+  ctx.roundRect(77, 62, Math.max(0, 206 * batPct), 12, 6);
+  ctx.fill();
+
+  // Lightning Bolt Icon on Battery
+  ctx.fillStyle = '#FACC15';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('⚡', 82, 73);
+
+  // Rainbow FEVER Bar
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.roundRect(75, 82, 210, 16, 8);
+  ctx.fill();
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const feverPct = Math.min(1.0, feverMeter / MAX_FEVER);
+  if (feverPct > 0) {
+    const rGrad = ctx.createLinearGradient(75, 0, 285, 0);
+    rGrad.addColorStop(0, '#EF4444');
+    rGrad.addColorStop(0.2, '#F97316');
+    rGrad.addColorStop(0.4, '#FACC15');
+    rGrad.addColorStop(0.6, '#10B981');
+    rGrad.addColorStop(0.8, '#06B6D4');
+    rGrad.addColorStop(1, '#EC4899');
+    ctx.fillStyle = rGrad;
+    ctx.beginPath();
+    ctx.roundRect(77, 84, 206 * feverPct, 12, 6);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(isFever ? `FEVER! ${Math.ceil(feverTimer)}s` : 'FEVER', 180, 96);
+}
+
+function drawBottomHUD() {
+  // Curved Bottom Control Deck
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.moveTo(0, 540);
+  ctx.quadraticCurveTo(LOGICAL_W / 2, 520, LOGICAL_W, 540);
+  ctx.lineTo(LOGICAL_W, LOGICAL_H);
+  ctx.lineTo(0, LOGICAL_H);
+  ctx.fill();
+
+  ctx.strokeStyle = '#0284C7';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // 3 MAIN BOOSTER BUTTONS
+  const boosters = [
+    { id: 1, name: 'BATTERY MAX', color: '#22C55E', icon: '⚡', cd: batteryMaxCD, active: batteryMaxActiveTimer > 0, x: 100 },
+    { id: 2, name: 'WIND SHIELD', color: '#3B82F6', icon: '🛡️', cd: shieldCD, active: shieldActiveTimer > 0, x: 180 },
+    { id: 3, name: 'AUTOPILOT', color: '#FACC15', icon: '⭐', cd: autopilotCD, active: autopilotActiveTimer > 0, x: 260 }
+  ];
+
+  boosters.forEach(b => {
+    ctx.save();
+    ctx.translate(b.x, 575);
+
+    // Outer Circle Button
+    ctx.fillStyle = b.active ? '#FFFFFF' : '#1E293B';
+    ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = b.color;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Icon inside
+    ctx.font = '20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.icon, 0, 7);
+
+    // Cooldown overlay sweep
+    if (b.cd > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 26, -Math.PI / 2, -Math.PI / 2 + (b.cd / 20) * Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(Math.ceil(b.cd), 0, 4);
+    }
+
+    // Button Label Underneath
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '900 8px sans-serif';
+    ctx.fillText(b.name, 0, 38);
+
+    ctx.restore();
+  });
+
+  // PAUSE Button Left
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath(); ctx.arc(32, 605, 16, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#0284C7'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#FFF'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('❚❚', 32, 609);
+  ctx.fillStyle = '#94A3B8'; ctx.font = '8px sans-serif';
+  ctx.fillText('PAUSE', 32, 630);
+
+  // SHOP Button Right
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath(); ctx.arc(328, 605, 16, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#FFF'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('🛒', 328, 609);
+  ctx.fillStyle = '#94A3B8'; ctx.font = '8px sans-serif';
+  ctx.fillText('SHOP', 328, 630);
+}
+
+// --- OVERLAY SCREENS ---
+function drawTitleOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // Title Banner
+  ctx.font = '900 26px sans-serif';
+  ctx.strokeStyle = '#0284C7';
+  ctx.lineWidth = 6;
+  ctx.strokeText('ぶーん！おとどけドローン便', LOGICAL_W / 2, 200);
+  ctx.fillStyle = '#FDE047';
+  ctx.fillText('ぶーん！おとどけドローン便', LOGICAL_W / 2, 200);
+
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillStyle = '#BAE6FD';
+  ctx.fillText('～ パステルシティ飛行デリバリー ～', LOGICAL_W / 2, 230);
+
+  // High score
+  ctx.fillStyle = '#FACC15';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(`BEST SCORE: ${highScore.toLocaleString()}`, LOGICAL_W / 2, 280);
+
+  // START Button Banner
+  const pulse = Math.sin(gameTime * 5) * 4;
+  ctx.fillStyle = '#22C55E';
+  ctx.beginPath();
+  ctx.roundRect(80, 360 - pulse / 2, 200, 50 + pulse, 25);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 20px sans-serif';
+  ctx.fillText('TAP TO START', LOGICAL_W / 2, 392);
+
+  // Shop button link on title
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath();
+  ctx.roundRect(110, 485, 140, 40, 20);
+  ctx.fill();
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('🛒 SHOP', LOGICAL_W / 2, 510);
+
+  ctx.restore();
+}
+
+function drawPauseOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 28px sans-serif';
+  ctx.fillText('PAUSED', LOGICAL_W / 2, 280);
+  ctx.font = '16px sans-serif';
+  ctx.fillText('Tap anywhere to Resume', LOGICAL_W / 2, 320);
+}
+
+function drawClearOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  ctx.font = '900 30px sans-serif';
+  ctx.strokeStyle = '#15803D'; ctx.lineWidth = 6;
+  ctx.strokeText('DELIVERY CLEAR!', LOGICAL_W / 2, 200);
+  ctx.fillStyle = '#4ADE80';
+  ctx.fillText('DELIVERY CLEAR!', LOGICAL_W / 2, 200);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText(`STAGE ${stage} COMPLETE`, LOGICAL_W / 2, 240);
+  ctx.fillText(`SCORE: ${score.toLocaleString()}`, LOGICAL_W / 2, 280);
+
+  // NEXT STAGE Button
+  ctx.fillStyle = '#3B82F6';
+  ctx.beginPath();
+  ctx.roundRect(90, 420, 180, 55, 28);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 18px sans-serif';
+  ctx.fillText('NEXT STAGE ►', LOGICAL_W / 2, 454);
+  ctx.restore();
+}
+
+function drawGameOverOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  ctx.font = '900 32px sans-serif';
+  ctx.strokeStyle = '#991B1B'; ctx.lineWidth = 6;
+  ctx.strokeText('GAME OVER', LOGICAL_W / 2, 200);
+  ctx.fillStyle = '#EF4444';
+  ctx.fillText('GAME OVER', LOGICAL_W / 2, 200);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, LOGICAL_W / 2, 260);
+  ctx.fillText(`BEST SCORE: ${highScore.toLocaleString()}`, LOGICAL_W / 2, 295);
+
+  // RETRY Button
+  ctx.fillStyle = '#EF4444';
+  ctx.beginPath();
+  ctx.roundRect(90, 420, 180, 55, 28);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 18px sans-serif';
+  ctx.fillText('RETRY ↺', LOGICAL_W / 2, 454);
+  ctx.restore();
+}
+
+function drawShopOverlay() {
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = '#F59E0B';
+  ctx.font = '900 24px sans-serif';
+  ctx.fillText('DRONE SHOP', LOGICAL_W / 2, 60);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(`COINS: ${totalCoins}`, LOGICAL_W / 2, 90);
+
+  // Close Button [X]
+  ctx.fillStyle = '#EF4444';
+  ctx.font = '900 22px sans-serif';
+  ctx.fillText('✕', 330, 50);
+
+  // Item 1: Battery Capacity
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath(); ctx.roundRect(20, 180, 320, 80, 12); ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#22C55E'; ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('⚡ Battery Duration', 35, 210);
+  ctx.fillStyle = '#94A3B8'; ctx.font = '12px sans-serif';
+  ctx.fillText(`Lvl ${upgBatteryLvl}/5 (+0.8s Booster)`, 35, 235);
+
+  ctx.fillStyle = upgBatteryLvl >= 5 ? '#64748B' : '#F59E0B';
+  ctx.beginPath(); ctx.roundRect(230, 200, 90, 40, 10); ctx.fill();
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(upgBatteryLvl >= 5 ? 'MAX' : '50 💰', 275, 225);
+
+  // Item 2: Shield Duration
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath(); ctx.roundRect(20, 280, 320, 80, 12); ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#3B82F6'; ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('🛡️ Wind Shield Duration', 35, 310);
+  ctx.fillStyle = '#94A3B8'; ctx.font = '12px sans-serif';
+  ctx.fillText(`Lvl ${upgShieldLvl}/5 (+0.8s Shield)`, 35, 335);
+
+  ctx.fillStyle = upgShieldLvl >= 5 ? '#64748B' : '#F59E0B';
+  ctx.beginPath(); ctx.roundRect(230, 300, 90, 40, 10); ctx.fill();
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(upgShieldLvl >= 5 ? 'MAX' : '60 💰', 275, 325);
+
+  ctx.restore();
+}
+
+// --- MAIN LOOP ---
+let lastTime = performance.now();
+function gameLoop(now) {
+  const dt = Math.min(0.1, (now - lastTime) / 1000);
+  lastTime = now;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// Start Game Engine
+initCity();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
