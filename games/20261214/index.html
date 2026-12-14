@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ガブッと！メガキング工場 - HTML5 Mobile Game</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0F172A;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial Black', sans-serif;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 480px;
+      max-height: 854px;
+      aspect-ratio: 9 / 16;
+      background: #1E293B;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="gameCanvas" width="360" height="640"></canvas>
+  </div>
+
+  <script>
+    // --- Canvas & Scaling Setup ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const LOGICAL_WIDTH = 360;
+    const LOGICAL_HEIGHT = 640;
+
+    let dpr = window.devicePixelRatio || 1;
+    function resizeCanvas() {
+      const container = document.getElementById('game-container');
+      const rect = container.getBoundingClientRect();
+      dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // --- Asset Loading & Chroma-Key Helper ---
+    function loadSprite(src, isChromaKey = true) {
+      const img = new Image();
+      const obj = { img: img, loaded: false, canvas: null };
+      img.crossOrigin = 'Anonymous';
+      img.src = src;
+      img.onload = () => {
+        if (!isChromaKey) {
+          obj.loaded = true;
+          return;
+        }
+        // Perform offscreen chroma-key keying to strip solid white background
+        const offCvs = document.createElement('canvas');
+        offCvs.width = img.width;
+        offCvs.height = img.height;
+        const offCtx = offCvs.getContext('2d');
+        offCtx.drawImage(img, 0, 0);
+        
+        try {
+          const imgData = offCtx.getImageData(0, 0, offCvs.width, offCvs.height);
+          const data = imgData.data;
+          const w = offCvs.width, h = offCvs.height;
+          const visited = new Uint8Array(w * h);
+          const queue = [];
+
+          function isBgColor(idx) {
+            const r = data[idx], g = data[idx+1], b = data[idx+2], a = data[idx+3];
+            if (a < 10) return false;
+            // Key out background whites/near whites (>215)
+            return (r > 215 && g > 215 && b > 215);
+          }
+
+          // Edge flood-fill check
+          for (let x = 0; x < w; x++) {
+            [0, h - 1].forEach(y => {
+              const idx = (y * w + x) * 4;
+              if (isBgColor(idx)) {
+                queue.push(x, y);
+                visited[y * w + x] = 1;
+              }
+            });
+          }
+          for (let y = 0; y < h; y++) {
+            [0, w - 1].forEach(x => {
+              const idx = (y * w + x) * 4;
+              if (!visited[y * w + x] && isBgColor(idx)) {
+                queue.push(x, y);
+                visited[y * w + x] = 1;
+              }
+            });
+          }
+
+          let head = 0;
+          while (head < queue.length) {
+            const cx = queue[head++];
+            const cy = queue[head++];
+            const idx = (cy * w + cx) * 4;
+            data[idx + 3] = 0; // Transparent
+
+            const neighbors = [[cx+1, cy], [cx-1, cy], [cx, cy+1], [cx, cy-1]];
+            for (let i = 0; i < neighbors.length; i++) {
+              const nx = neighbors[i][0], ny = neighbors[i][1];
+              if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                const npos = ny * w + nx;
+                if (!visited[npos]) {
+                  visited[npos] = 1;
+                  if (isBgColor(npos * 4)) {
+                    queue.push(nx, ny);
+                  }
+                }
+              }
+            }
+          }
+          offCtx.putImageData(imgData, 0, 0);
+          obj.canvas = offCvs;
+        } catch (e) {
+          console.warn('Chroma-key fallback used for', src, e);
+          obj.canvas = img;
+        }
+        obj.loaded = true;
+      };
+      img.onerror = () => {
+        console.warn('Failed to load image:', src);
+      };
+      return obj;
+    }
+
+    const assets = {
+      bg: loadSprite('./assets/bg.jpg', false),
+      chars: loadSprite('./assets/chars.png', true),
+      ui: loadSprite('./assets/ui.png', true)
+    };
+
+    // --- Web Audio API Synthesizer ---
+    class AudioSystem {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) this.ctx = new AudioContext();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+      playTone(freq, type, duration, gainStart = 0.3, gainEnd = 0.01) {
+        if (!this.ctx || this.muted) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+          gain.gain.setValueAtTime(gainStart, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(gainEnd, this.ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + duration);
+        } catch(e){}
+      }
+      playPress() {
+        if (!this.ctx || this.muted) return;
+        this.playTone(120, 'triangle', 0.15, 0.5, 0.01);
+        setTimeout(() => this.playTone(60, 'sawtooth', 0.2, 0.6, 0.01), 40);
+      }
+      playJust() {
+        if (!this.ctx || this.muted) return;
+        this.playTone(523.25, 'sine', 0.1, 0.4, 0.01); // C5
+        setTimeout(() => this.playTone(659.25, 'sine', 0.1, 0.4, 0.01), 60); // E5
+        setTimeout(() => this.playTone(783.99, 'sine', 0.2, 0.5, 0.01), 120); // G5
+        setTimeout(() => this.playTone(1046.50, 'sine', 0.3, 0.5, 0.01), 180); // C6
+      }
+      playFlick() {
+        if (!this.ctx || this.muted) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(1200, this.ctx.currentTime + 0.12);
+          gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+          gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.12);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + 0.12);
+        } catch(e){}
+      }
+      playBuzzer() {
+        if (!this.ctx || this.muted) return;
+        this.playTone(150, 'sawtooth', 0.3, 0.5, 0.01);
+        setTimeout(() => this.playTone(110, 'square', 0.3, 0.5, 0.01), 100);
+      }
+      playFever() {
+        if (!this.ctx || this.muted) return;
+        const notes = [440, 554.37, 659.25, 880];
+        notes.forEach((freq, idx) => {
+          setTimeout(() => this.playTone(freq, 'triangle', 0.15, 0.4, 0.01), idx * 80);
+        });
+      }
+      playClear() {
+        if (!this.ctx || this.muted) return;
+        const tune = [523.25, 659.25, 783.99, 1046.5, 880, 1046.5];
+        tune.forEach((freq, idx) => {
+          setTimeout(() => this.playTone(freq, 'sine', 0.2, 0.4, 0.01), idx * 100);
+        });
+      }
+      playClick() {
+        this.playTone(800, 'sine', 0.05, 0.2, 0.01);
+      }
+    }
+    const audio = new AudioSystem();
+
+    // --- Game State Constants & Variables ---
+    const STATES = { TITLE: 0, PLAY: 1, PAUSE: 2, SHOP: 3, CLEAR: 4, GAMEOVER: 5 };
+    let gameState = STATES.TITLE;
+
+    let score = 0;
+    let highScore = parseInt(localStorage.getItem('megaking_highscore') || '0', 10);
+    let coins = parseInt(localStorage.getItem('megaking_coins') || '100', 10);
+    let stage = 1;
+    let targetBurgers = 20;
+    let shippedBurgers = 0;
+    let timeRemaining = 60;
+    let lives = 3;
+    let combo = 0;
+    let feverGauge = 0; // 0 to 100
+    let isFever = false;
+    let feverTimer = 0; // seconds remaining in fever
+
+    // Boosters state
+    const boosters = {
+      slow: { duration: 0, cd: 0, active: false, cost: 30 },
+      auto: { duration: 0, cd: 0, active: false, cost: 40 },
+      mega: { cd: 0, cost: 50 }
+    };
+
+    // Game Objects
+    let conveyorItems = [];
+    let particles = [];
+    let popups = [];
+    let stampState = { y: 160, velocity: 0, targetY: 160, isPressing: false, scaleX: 1, scaleY: 1 };
+    let dogAnim = { frame: 0, timer: 0, reaction: 'idle', reactionTimer: 0 };
+    let spawnTimer = 0;
+    let lastTime = performance.now();
+
+    // Interaction tracking
+    let pointerDownPos = null;
+
+    // Save functions
+    function saveStorage() {
+      localStorage.setItem('megaking_highscore', Math.max(score, highScore));
+      localStorage.setItem('megaking_coins', coins);
+    }
+
+    // --- Game Mechanics & Logic ---
+    function startStage(stageNum) {
+      stage = stageNum;
+      shippedBurgers = 0;
+      targetBurgers = 15 + stageNum * 5;
+      timeRemaining = Math.max(35, 65 - stageNum * 3);
+      lives = 3;
+      combo = 0;
+      feverGauge = 0;
+      isFever = false;
+      feverTimer = 0;
+      conveyorItems = [];
+      particles = [];
+      popups = [];
+      boosters.slow.duration = 0;
+      boosters.auto.duration = 0;
+      spawnTimer = 0;
+      gameState = STATES.PLAY;
+    }
+
+    function getBeltSpeed() {
+      let speed = 1.6 + stage * 0.3;
+      if (boosters.slow.active) speed *= 0.5;
+      if (isFever) speed *= 1.3;
+      return speed;
+    }
+
+    function spawnConveyorItem() {
+      const isBurnt = !isFever && Math.random() < Math.min(0.45, 0.18 + stage * 0.04);
+      const isKing = isFever || Math.random() < 0.2;
+      conveyorItems.push({
+        id: Math.random(),
+        x: -40,
+        y: 390,
+        type: isBurnt ? 'burnt' : (isKing ? 'king' : 'normal'),
+        state: 'conveyor', // 'conveyor', 'stamped', 'flicked'
+        vx: 0,
+        vy: 0,
+        rotation: 0,
+        vRot: 0,
+        scale: 1,
+        stampedTime: 0
+      });
+    }
+
+    function triggerPress() {
+      if (gameState !== STATES.PLAY) return;
+      audio.playPress();
+      stampState.isPressing = true;
+      stampState.targetY = 320; // Slam down
+
+      // Check item in target press zone (center x ~ 180)
+      const pressZoneX = 180;
+      let hitItem = null;
+      let minDistance = 999;
+
+      for (let item of conveyorItems) {
+        if (item.state === 'conveyor') {
+          const dist = Math.abs(item.x - pressZoneX);
+          if (dist < 45 && dist < minDistance) {
+            minDistance = dist;
+            hitItem = item;
+          }
+        }
+      }
+
+      if (hitItem) {
+        if (hitItem.type === 'burnt') {
+          // Wrong press on burnt patty!
+          hitItem.state = 'flicked';
+          hitItem.vx = (Math.random() - 0.5) * 4;
+          hitItem.vy = -6;
+          hitItem.vRot = 0.2;
+          lives--;
+          combo = 0;
+          dogAnim.reaction = 'sad';
+          dogAnim.reactionTimer = 1.0;
+          audio.playBuzzer();
+          createSmokeEffect(hitItem.x, hitItem.y);
+          addPopup(hitItem.x, hitItem.y - 30, 'MISS!', '#EF4444');
+          if (lives <= 0) {
+            gameState = STATES.GAMEOVER;
+            saveStorage();
+          }
+        } else {
+          // Stamp good burger!
+          hitItem.state = 'stamped';
+          hitItem.stampedTime = performance.now();
+          shippedBurgers++;
+          coins += isFever ? 5 : 2;
+          
+          let points = 150;
+          let isJust = minDistance <= 12 || isFever;
+          if (isJust) {
+            points = 300;
+            combo++;
+            audio.playJust();
+            createSparkles(hitItem.x, hitItem.y, 14);
+            addPopup(hitItem.x, hitItem.y - 35, `JUST PRESS! +${points * (isFever ? 3 : 1)}`, '#FACC15');
+            dogAnim.reaction = 'happy';
+            dogAnim.reactionTimer = 0.8;
+          } else {
+            combo++;
+            audio.playPress();
+            createSparkles(hitItem.x, hitItem.y, 6);
+            addPopup(hitItem.x, hitItem.y - 35, `GOOD! +${points}`, '#22C55E');
+          }
+
+          let comboMult = combo >= 10 ? 3.0 : (combo >= 5 ? 2.0 : (combo >= 3 ? 1.5 : 1.0));
+          score += Math.floor(points * comboMult * (isFever ? 3 : 1));
+
+          // Fill Fever Gauge
+          if (!isFever) {
+            feverGauge += isJust ? 12 : 6;
+            if (feverGauge >= 100) {
+              feverGauge = 100;
+              startFever();
+            }
+          }
+
+          if (shippedBurgers >= targetBurgers) {
+            gameState = STATES.CLEAR;
+            audio.playClear();
+            saveStorage();
+          }
+        }
+      } else {
+        // Empty press air slam
+        stampState.scaleX = 1.2;
+        stampState.scaleY = 0.8;
+      }
+    }
+
+    function triggerFlick(startX, startY, endX, endY) {
+      if (gameState !== STATES.PLAY) return;
+      const dx = endX - startX;
+      const dy = endY - startY;
+
+      // Find item near flick start
+      let flickedItem = null;
+      let minDist = 50;
+
+      for (let item of conveyorItems) {
+        if (item.state === 'conveyor') {
+          const dist = Math.hypot(item.x - startX, item.y - startY);
+          if (dist < minDist) {
+            minDist = dist;
+            flickedItem = item;
+          }
+        }
+      }
+
+      if (flickedItem) {
+        if (flickedItem.type === 'burnt') {
+          // Perfect flick on burnt patty!
+          flickedItem.state = 'flicked';
+          flickedItem.vx = dx * 0.15;
+          flickedItem.vy = dy * 0.15 - 5;
+          flickedItem.vRot = 0.3;
+          combo++;
+          score += 150;
+          audio.playFlick();
+          createSmokeEffect(flickedItem.x, flickedItem.y);
+          addPopup(flickedItem.x, flickedItem.y - 20, 'NICE FLICK! ×', '#F97316');
+          if (!isFever) {
+            feverGauge += 8;
+            if (feverGauge >= 100) { feverGauge = 100; startFever(); }
+          }
+        } else {
+          // Accidentally flicked good burger!
+          flickedItem.state = 'flicked';
+          flickedItem.vx = dx * 0.12;
+          flickedItem.vy = dy * 0.12 - 4;
+          flickedItem.vRot = -0.2;
+          lives--;
+          combo = 0;
+          audio.playBuzzer();
+          dogAnim.reaction = 'sad';
+          dogAnim.reactionTimer = 1.0;
+          addPopup(flickedItem.x, flickedItem.y - 20, 'DON\'T FLICK!', '#EF4444');
+          if (lives <= 0) {
+            gameState = STATES.GAMEOVER;
+            saveStorage();
+          }
+        }
+      }
+    }
+
+    function startFever() {
+      isFever = true;
+      feverTimer = 10.0;
+      audio.playFever();
+      addPopup(180, 250, 'FEVER MODE!!', '#EC4899', 40);
+      // Turn all conveyor burnt patties into King burgers
+      conveyorItems.forEach(item => {
+        if (item.type === 'burnt') item.type = 'king';
+      });
+    }
+
+    // Boosters activation
+    function useBooster(type) {
+      if (gameState !== STATES.PLAY) return;
+      const b = boosters[type];
+      if (!b) return;
+
+      if (coins >= b.cost && b.cd <= 0) {
+        coins -= b.cost;
+        audio.playJust();
+        saveStorage();
+
+        if (type === 'slow') {
+          boosters.slow.active = true;
+          boosters.slow.duration = 5.0;
+          boosters.slow.cd = 12.0;
+          addPopup(180, 480, 'SLOW BELT!', '#3B82F6');
+        } else if (type === 'auto') {
+          boosters.auto.active = true;
+          boosters.auto.duration = 5.0;
+          boosters.auto.cd = 15.0;
+          addPopup(180, 480, 'AUTO TRASH!', '#22C55E');
+        } else if (type === 'mega') {
+          boosters.mega.cd = 18.0;
+          addPopup(180, 300, 'MEGA STAMP!!', '#EAB308', 36);
+          stampState.isPressing = true;
+          stampState.targetY = 330;
+          // Stamp all active burgers on belt instantly
+          conveyorItems.forEach(item => {
+            if (item.state === 'conveyor' && item.type !== 'burnt') {
+              item.state = 'stamped';
+              item.stampedTime = performance.now();
+              shippedBurgers++;
+              score += 500;
+              createSparkles(item.x, item.y, 10);
+            } else if (item.state === 'conveyor' && item.type === 'burnt') {
+              item.state = 'flicked';
+              item.vy = -8;
+              item.vx = 5;
+            }
+          });
+          if (shippedBurgers >= targetBurgers) {
+            gameState = STATES.CLEAR;
+            audio.playClear();
+            saveStorage();
+          }
+        }
+      } else {
+        audio.playBuzzer();
+      }
+    }
+
+    // Particle & Popup helpers
+    function createSparkles(x, y, count = 10) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const spd = 2 + Math.random() * 5;
+        particles.push({
+          x: x, y: y,
+          vx: Math.cos(angle) * spd,
+          vy: Math.sin(angle) * spd - 1,
+          size: 4 + Math.random() * 6,
+          color: ['#FACC15', '#F59E0B', '#34D399', '#60A5FA', '#F472B6'][Math.floor(Math.random()*5)],
+          life: 1.0
+        });
+      }
+    }
+
+    function createSmokeEffect(x, y) {
+      for (let i = 0; i < 8; i++) {
+        particles.push({
+          x: x + (Math.random()-0.5)*20,
+          y: y + (Math.random()-0.5)*20,
+          vx: (Math.random()-0.5)*2,
+          vy: -1 - Math.random()*2,
+          size: 8 + Math.random()*12,
+          color: '#334155',
+          life: 0.8
+        });
+      }
+    }
+
+    function addPopup(x, y, text, color = '#FFFFFF', size = 22) {
+      popups.push({
+        x: x, y: y, text: text, color: color, size: size, life: 1.0, vy: -1.2
+      });
+    }
+
+    // --- Update Loop ---
+    function update(dt) {
+      if (gameState !== STATES.PLAY) return;
+
+      // Timer update
+      timeRemaining -= dt;
+      if (timeRemaining <= 0) {
+        timeRemaining = 0;
+        if (shippedBurgers >= targetBurgers) {
+          gameState = STATES.CLEAR;
+          audio.playClear();
+        } else {
+          gameState = STATES.GAMEOVER;
+          audio.playBuzzer();
+        }
+        saveStorage();
+        return;
+      }
+
+      // Fever timer
+      if (isFever) {
+        feverTimer -= dt;
+        feverGauge = (feverTimer / 10.0) * 100;
+        if (feverTimer <= 0) {
+          isFever = false;
+          feverGauge = 0;
+        }
+      }
+
+      // Booster timers
+      if (boosters.slow.active) {
+        boosters.slow.duration -= dt;
+        if (boosters.slow.duration <= 0) boosters.slow.active = false;
+      }
+      if (boosters.auto.active) {
+        boosters.auto.duration -= dt;
+        if (boosters.auto.duration <= 0) boosters.auto.active = false;
+        // Auto clean burnt items
+        conveyorItems.forEach(item => {
+          if (item.state === 'conveyor' && item.type === 'burnt') {
+            item.state = 'flicked';
+            item.vx = 6;
+            item.vy = -6;
+            item.vRot = 0.3;
+            createSparkles(item.x, item.y, 5);
+          }
+        });
+      }
+      if (boosters.slow.cd > 0) boosters.slow.cd -= dt;
+      if (boosters.auto.cd > 0) boosters.auto.cd -= dt;
+      if (boosters.mega.cd > 0) boosters.mega.cd -= dt;
+
+      // Stamp Spring Physics
+      if (stampState.isPressing) {
+        stampState.y += (stampState.targetY - stampState.y) * 0.4;
+        if (Math.abs(stampState.y - stampState.targetY) < 5) {
+          stampState.targetY = 160;
+          stampState.isPressing = false;
+        }
+      } else {
+        stampState.y += (160 - stampState.y) * 0.15;
+      }
+
+      // Spawn Conveyor Items
+      spawnTimer += dt;
+      const spawnInterval = Math.max(0.7, 1.6 - stage * 0.12 - (isFever ? 0.4 : 0));
+      if (spawnTimer >= spawnInterval) {
+        spawnTimer = 0;
+        spawnConveyorItem();
+      }
+
+      // Update Conveyor Items
+      const beltSpeed = getBeltSpeed();
+      for (let i = conveyorItems.length - 1; i >= 0; i--) {
+        const item = conveyorItems[i];
+        if (item.state === 'conveyor') {
+          item.x += beltSpeed;
+          // Miss check if good item passed press machine without being pressed
+          if (item.x > 240 && item.type !== 'burnt') {
+            item.state = 'missed';
+            lives--;
+            combo = 0;
+            audio.playBuzzer();
+            dogAnim.reaction = 'sad';
+            dogAnim.reactionTimer = 1.0;
+            addPopup(item.x, item.y - 20, 'MISSED!', '#EF4444');
+            if (lives <= 0) {
+              gameState = STATES.GAMEOVER;
+              saveStorage();
+            }
+          }
+        } else if (item.state === 'stamped') {
+          item.x += beltSpeed * 1.2;
+          item.scale *= 0.96;
+        } else if (item.state === 'flicked' || item.state === 'missed') {
+          item.x += item.vx;
+          item.y += item.vy;
+          item.vy += 0.4; // gravity
+          item.rotation += item.vRot;
+        }
+
+        // Cleanup off-screen items
+        if (item.x > 400 || item.y > 650 || item.scale < 0.2) {
+          conveyorItems.splice(i, 1);
+        }
+      }
+
+      // Update Particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= dt * 2;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      // Update Popups
+      for (let i = popups.length - 1; i >= 0; i--) {
+        const pop = popups[i];
+        pop.y += pop.vy;
+        pop.life -= dt * 1.5;
+        if (pop.life <= 0) popups.splice(i, 1);
+      }
+
+      // Dog reaction timer
+      if (dogAnim.reactionTimer > 0) {
+        dogAnim.reactionTimer -= dt;
+        if (dogAnim.reactionTimer <= 0) dogAnim.reaction = 'idle';
+      }
+    }
+
+    // --- Render Loop ---
+    function render() {
+      ctx.save();
+      // Scale canvas for resolution sharpness
+      const scaleX = canvas.width / LOGICAL_WIDTH;
+      const scaleY = canvas.height / LOGICAL_HEIGHT;
+      ctx.scale(scaleX, scaleY);
+
+      // 1. Background
+      if (assets.bg.loaded) {
+        ctx.drawImage(assets.bg.img, 0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      } else {
+        // Fallback gradient background
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+        bgGrad.addColorStop(0, '#FEF3C7');
+        bgGrad.addColorStop(0.6, '#FDBA74');
+        bgGrad.addColorStop(1, '#94A3B8');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      }
+
+      // 2. Conveyor Belt Layer
+      drawConveyorBelt();
+
+      // 3. Items on Conveyor
+      drawConveyorItems();
+
+      // 4. Press Machine
+      drawPressMachine();
+
+      // 5. French Bulldog Manager Character
+      drawBulldogManager();
+
+      // 6. Particles & Popups
+      drawParticlesAndPopups();
+
+      // 7. HUD Layout (Ribbon, Goal Bar, FEVER Gauge)
+      drawHUD();
+
+      // 8. Bottom Booster & Control Panel
+      drawBottomPanel();
+
+      // 9. Overlay Screens (Title, Pause, Shop, Clear, Game Over)
+      drawOverlays();
+
+      ctx.restore();
+    }
+
+    // --- Drawing Subroutines ---
+    function drawConveyorBelt() {
+      // Metallic Conveyor Frame
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(0, 370, LOGICAL_WIDTH, 55);
+      
+      // Moving belt pattern
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(0, 376, LOGICAL_WIDTH, 42);
+
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 3;
+      const offset = (performance.now() * 0.08 * getBeltSpeed()) % 20;
+      for (let x = -20 + offset; x < LOGICAL_WIDTH + 20; x += 20) {
+        ctx.beginPath();
+        ctx.moveTo(x, 376);
+        ctx.lineTo(x - 8, 418);
+        ctx.stroke();
+      }
+
+      // Metallic top & bottom rails
+      const railGrad = ctx.createLinearGradient(0, 368, 0, 376);
+      railGrad.addColorStop(0, '#94A3B8');
+      railGrad.addColorStop(0.5, '#F1F5F9');
+      railGrad.addColorStop(1, '#64748B');
+      ctx.fillStyle = railGrad;
+      ctx.fillRect(0, 368, LOGICAL_WIDTH, 8);
+      ctx.fillRect(0, 418, LOGICAL_WIDTH, 7);
+
+      // Support legs
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(40, 425, 20, 45);
+      ctx.fillRect(170, 425, 20, 45);
+      ctx.fillRect(300, 425, 20, 45);
+    }
+
+    function drawSpriteQuadrant(sprite, quadIdx, dx, dy, dw, dh, angle = 0, opacity = 1) {
+      if (!sprite.loaded) return false;
+      const cvs = sprite.canvas || sprite.img;
+      const qw = cvs.width / 2;
+      const qh = cvs.height / 2;
+      const sx = (quadIdx % 2) * qw;
+      const sy = Math.floor(quadIdx / 2) * qh;
+
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      if (angle !== 0) ctx.rotate(angle);
+      ctx.drawImage(cvs, sx, sy, qw, qh, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+      return true;
+    }
+
+    function drawConveyorItems() {
+      conveyorItems.forEach(item => {
+        const itemSize = 65 * item.scale;
+        const drawX = item.x - itemSize / 2;
+        const drawY = item.y - itemSize / 2;
+
+        if (item.type === 'burnt') {
+          // Quadrant 2: Burnt Patty
+          const drawn = drawSpriteQuadrant(assets.chars, 2, drawX, drawY, itemSize, itemSize, item.rotation);
+          if (!drawn) {
+            // Fallback shape
+            ctx.fillStyle = '#1F2937';
+            ctx.beginPath();
+            ctx.arc(item.x, item.y, itemSize/2, 0, Math.PI*2);
+            ctx.fill();
+          }
+        } else {
+          // Quadrant 1: Burger
+          const drawn = drawSpriteQuadrant(assets.chars, 1, drawX, drawY, itemSize, itemSize, item.rotation);
+          if (!drawn) {
+            // Fallback burger shape
+            ctx.fillStyle = '#F59E0B';
+            ctx.beginPath();
+            ctx.arc(item.x, item.y, itemSize/2, 0, Math.PI*2);
+            ctx.fill();
+          }
+          // If stamped, draw golden crown stamp overlay
+          if (item.state === 'stamped') {
+            drawSpriteQuadrant(assets.chars, 3, drawX + 10, drawY - 20, itemSize * 0.7, itemSize * 0.7);
+          }
+        }
+      });
+    }
+
+    function drawPressMachine() {
+      const centerX = 180;
+      const machineY = stampState.y;
+
+      // Top Shaft & Springs
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillRect(centerX - 15, 120, 30, machineY - 120);
+
+      // Coiled Spring Graphics
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      let springY = 130;
+      while (springY < machineY - 20) {
+        ctx.lineTo(centerX - 22, springY);
+        ctx.lineTo(centerX + 22, springY + 10);
+        springY += 20;
+      }
+      ctx.stroke();
+
+      // Gold Metallic Stamp Head (Quadrant 3 or Procedural Gold Stamp)
+      ctx.save();
+      ctx.translate(centerX, machineY);
+      ctx.scale(stampState.scaleX, stampState.scaleY);
+
+      const headGrad = ctx.createLinearGradient(-45, 0, 45, 0);
+      headGrad.addColorStop(0, '#D97706');
+      headGrad.addColorStop(0.5, '#FDE047');
+      headGrad.addColorStop(1, '#B45309');
+
+      // Heavy Stamp Base Plate
+      ctx.fillStyle = headGrad;
+      ctx.shadowColor = 'rgba(0,0,0,0.4)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 6;
+      ctx.beginPath();
+      ctx.roundRect(-45, -20, 90, 40, 10);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Inner Gold Crown Stamp Emblem (Quadrant 3)
+      const drawn = drawSpriteQuadrant(assets.chars, 3, -25, -22, 50, 40);
+      if (!drawn) {
+        ctx.fillStyle = '#78350F';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('PRESS!', 0, 5);
+      }
+
+      ctx.restore();
+    }
+
+    function drawBulldogManager() {
+      const x = 55;
+      const y = 460;
+      const size = 80;
+
+      // Idle bobbing / Reaction bounce
+      let bobY = Math.sin(performance.now() * 0.006) * 4;
+      let angle = 0;
+
+      if (dogAnim.reaction === 'happy') {
+        bobY -= 8;
+        angle = Math.sin(performance.now() * 0.02) * 0.15;
+      } else if (dogAnim.reaction === 'sad') {
+        bobY += 6;
+        angle = -0.1;
+      }
+
+      // Quadrant 0: French Bulldog Manager
+      const drawn = drawSpriteQuadrant(assets.chars, 0, x - size/2, y - size/2 + bobY, size, size, angle);
+      if (!drawn) {
+        // Fallback Vector Dog
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        ctx.arc(x, y + bobY, 30, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawParticlesAndPopups() {
+      // Particles
+      particles.forEach(p => {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1.0;
+
+      // Floating Popups
+      popups.forEach(pop => {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, pop.life);
+        ctx.font = `900 ${pop.size}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 4;
+        ctx.strokeText(pop.text, pop.x, pop.y);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, pop.x, pop.y);
+        ctx.restore();
+      });
+    }
+
+    function drawHUD() {
+      // 1. Top Ribbon Banner
+      const ribbonGrad = ctx.createLinearGradient(0, 0, 0, 55);
+      ribbonGrad.addColorStop(0, '#EA580C');
+      ribbonGrad.addColorStop(1, '#C2410C');
+      ctx.fillStyle = ribbonGrad;
+      ctx.beginPath();
+      ctx.roundRect(10, 8, 340, 48, 12);
+      ctx.fill();
+
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Left Stage Badge
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(42, 32, 22, 0, Math.PI*2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('STAGE', 42, 26);
+      ctx.font = '900 16px sans-serif';
+      ctx.fillText(`${stage}`, 42, 42);
+
+      // Score Display
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText('SCORE:', 150, 24);
+      ctx.font = '900 20px sans-serif';
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillText(score.toLocaleString(), 150, 44);
+
+      // Coins Display
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(280, 32, 11, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#78350F';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('$', 280, 36);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`x${coins}`, 296, 37);
+
+      // 2. Goal Progress Bar (Burgers Shipped)
+      ctx.fillStyle = '#FEF3C7';
+      ctx.beginPath();
+      ctx.roundRect(40, 64, 280, 22, 11);
+      ctx.fill();
+      ctx.strokeStyle = '#D97706';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const progressRatio = Math.min(1, shippedBurgers / targetBurgers);
+      if (progressRatio > 0) {
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath();
+        ctx.roundRect(42, 66, 276 * progressRatio, 18, 9);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#78350F';
+      ctx.font = '900 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${shippedBurgers} / ${targetBurgers} BURGERS  (Time: ${Math.ceil(timeRemaining)}s)`, 180, 80);
+
+      // 3. FEVER Rainbow Bar
+      const feverY = 94;
+      ctx.fillStyle = '#1E293B';
+      ctx.beginPath();
+      ctx.roundRect(40, feverY, 280, 18, 9);
+      ctx.fill();
+
+      if (feverGauge > 0) {
+        const feverGrad = ctx.createLinearGradient(40, 0, 320, 0);
+        feverGrad.addColorStop(0, '#EF4444');
+        feverGrad.addColorStop(0.2, '#F97316');
+        feverGrad.addColorStop(0.4, '#FACC15');
+        feverGrad.addColorStop(0.6, '#22C55E');
+        feverGrad.addColorStop(0.8, '#3B82F6');
+        feverGrad.addColorStop(1, '#EC4899');
+        ctx.fillStyle = feverGrad;
+        ctx.beginPath();
+        ctx.roundRect(42, feverY + 2, 276 * (feverGauge / 100), 14, 7);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = isFever ? '#FDE047' : '#FFFFFF';
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(isFever ? '🔥 FEVER TIME!! 🔥' : 'FEVER!!', 180, feverY + 13);
+
+      // 4. Lives Hearts Display
+      for (let i = 0; i < 3; i++) {
+        const hx = 20 + i * 22;
+        const hy = 75;
+        ctx.fillStyle = i < lives ? '#EF4444' : '#64748B';
+        ctx.font = '16px sans-serif';
+        ctx.fillText('♥', hx, hy);
+      }
+    }
+
+    function drawBottomButton(uiColIdx, x, y, size, label = '', disabled = false) {
+      if (assets.ui.loaded) {
+        const cvs = assets.ui.canvas || assets.ui.img;
+        const bw = cvs.width / 5;
+        const bh = cvs.height;
+        ctx.save();
+        if (disabled) ctx.globalAlpha = 0.5;
+        ctx.drawImage(cvs, uiColIdx * bw, 0, bw, bh, x - size/2, y - size/2, size, size);
+        ctx.restore();
+      } else {
+        // Fallback circular button
+        ctx.fillStyle = disabled ? '#64748B' : '#3B82F6';
+        ctx.beginPath();
+        ctx.arc(x, y, size/2, 0, Math.PI*2);
+        ctx.fill();
+      }
+
+      if (label) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '900 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 3;
+        ctx.strokeText(label, x, y + size/2 + 12);
+        ctx.fillText(label, x, y + size/2 + 12);
+      }
+    }
+
+    function drawBottomPanel() {
+      // Dark Blue Metallic Container Panel
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.roundRect(10, 530, 340, 102, 16);
+      ctx.fill();
+      ctx.strokeStyle = '#1E3A8A';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Pause Button (Col 3)
+      drawBottomButton(3, 35, 580, 42, 'PAUSE');
+
+      // Booster 1: Slow Belt (Col 0)
+      const slowDisabled = coins < boosters.slow.cost || boosters.slow.cd > 0;
+      drawBottomButton(0, 110, 575, 56, 'SLOW BELT', slowDisabled);
+      if (boosters.slow.cd > 0) {
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Math.ceil(boosters.slow.cd)}s`, 110, 580);
+      }
+
+      // Booster 2: Auto Trash (Col 1)
+      const autoDisabled = coins < boosters.auto.cost || boosters.auto.cd > 0;
+      drawBottomButton(1, 180, 575, 56, 'AUTO TRASH', autoDisabled);
+      if (boosters.auto.cd > 0) {
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Math.ceil(boosters.auto.cd)}s`, 180, 580);
+      }
+
+      // Booster 3: Mega Stamp (Col 2)
+      const megaDisabled = coins < boosters.mega.cost || boosters.mega.cd > 0;
+      drawBottomButton(2, 250, 575, 56, 'MEGA STAMP', megaDisabled);
+      if (boosters.mega.cd > 0) {
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Math.ceil(boosters.mega.cd)}s`, 250, 580);
+      }
+
+      // Shop Button (Col 4)
+      drawBottomButton(4, 325, 580, 42, 'SHOP');
+    }
+
+    function drawOverlays() {
+      if (gameState === STATES.TITLE) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        // Title Header Banner
+        ctx.fillStyle = '#F59E0B';
+        ctx.font = '900 28px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 6;
+        ctx.strokeText('ガブッと！', 180, 180);
+        ctx.fillText('ガブッと！', 180, 180);
+
+        ctx.fillStyle = '#EF4444';
+        ctx.font = '900 32px sans-serif';
+        ctx.strokeText('メガキング工場', 180, 225);
+        ctx.fillText('メガキング工場', 180, 225);
+
+        // Bulldog Icon
+        drawSpriteQuadrant(assets.chars, 0, 130, 245, 100, 100);
+
+        // Instructions
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText('【操作方法】', 180, 370);
+        ctx.font = '13px sans-serif';
+        ctx.fillText('🍔 バーガー: タイミングよくタップでPRESS!', 180, 395);
+        ctx.fillText('🔥 焦げパティ: スワイプ(FLICK)で外へ弾く!', 180, 420);
+
+        ctx.fillStyle = '#FACC15';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 460);
+
+        // Start Button
+        ctx.fillStyle = '#22C55E';
+        ctx.beginPath();
+        ctx.roundRect(90, 490, 180, 54, 27);
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '900 22px sans-serif';
+        ctx.fillText('GAME START', 180, 525);
+      } else if (gameState === STATES.PAUSE) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        ctx.fillStyle = '#FFF';
+        ctx.font = '900 32px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('PAUSED', 180, 280);
+
+        // Resume button
+        ctx.fillStyle = '#3B82F6';
+        ctx.beginPath();
+        ctx.roundRect(100, 340, 160, 48, 24);
+        ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.font = '900 18px sans-serif';
+        ctx.fillText('RESUME', 180, 370);
+      } else if (gameState === STATES.SHOP) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        ctx.fillStyle = '#FACC15';
+        ctx.font = '900 28px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('FACTORY SHOP', 180, 150);
+
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText(`YOUR COINS: ${coins} $`, 180, 190);
+
+        // Shop items
+        const shopItems = [
+          { name: '+100 COINS', cost: 'FREE', desc: 'Bonus Factory Funds', type: 'coins' },
+          { name: 'SLOW BELT BOOST', cost: '30$', desc: 'Lower booster costs', type: 'boost' }
+        ];
+
+        shopItems.forEach((item, idx) => {
+          const sy = 230 + idx * 90;
+          ctx.fillStyle = '#1E293B';
+          ctx.beginPath();
+          ctx.roundRect(40, sy, 280, 75, 12);
+          ctx.fill();
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#FDE047';
+          ctx.font = '900 16px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(item.name, 55, sy + 30);
+          ctx.fillStyle = '#94A3B8';
+          ctx.font = '12px sans-serif';
+          ctx.fillText(item.desc, 55, sy + 52);
+
+          // Buy button
+          ctx.fillStyle = '#22C55E';
+          ctx.beginPath();
+          ctx.roundRect(220, sy + 20, 80, 35, 8);
+          ctx.fill();
+          ctx.fillStyle = '#FFF';
+          ctx.font = 'bold 14px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(item.cost, 260, sy + 42);
+        });
+
+        // Close Shop button
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.roundRect(110, 480, 140, 44, 22);
+        ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.font = '900 16px sans-serif';
+        ctx.fillText('CLOSE', 180, 508);
+      } else if (gameState === STATES.CLEAR) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        ctx.fillStyle = '#FACC15';
+        ctx.font = '900 32px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 5;
+        ctx.strokeText('STAGE CLEAR!', 180, 220);
+        ctx.fillText('STAGE CLEAR!', 180, 220);
+
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.fillText(`SCORE: ${score.toLocaleString()}`, 180, 280);
+        ctx.fillText(`COINS: +${shippedBurgers * 2}`, 180, 315);
+
+        // Next Stage Button
+        ctx.fillStyle = '#22C55E';
+        ctx.beginPath();
+        ctx.roundRect(90, 380, 180, 52, 26);
+        ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.font = '900 20px sans-serif';
+        ctx.fillText('NEXT STAGE ▶', 180, 413);
+      } else if (gameState === STATES.GAMEOVER) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+        ctx.fillStyle = '#EF4444';
+        ctx.font = '900 32px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#450A0A';
+        ctx.lineWidth = 5;
+        ctx.strokeText('GAME OVER', 180, 220);
+        ctx.fillText('GAME OVER', 180, 220);
+
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, 180, 280);
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillStyle = '#FACC15';
+        ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 315);
+
+        // Retry Button
+        ctx.fillStyle = '#EAB308';
+        ctx.beginPath();
+        ctx.roundRect(90, 380, 180, 52, 26);
+        ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.font = '900 20px sans-serif';
+        ctx.fillText('RETRY ↺', 180, 413);
+      }
+    }
+
+    // --- Input & Touch Handling ---
+    function getCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: (clientX - rect.left) * (LOGICAL_WIDTH / rect.width),
+        y: (clientY - rect.top) * (LOGICAL_HEIGHT / rect.height)
+      };
+    }
+
+    function handlePointerDown(e) {
+      audio.init();
+      const pos = getCanvasCoords(e);
+      pointerDownPos = { x: pos.x, y: pos.y, time: performance.now() };
+
+      // Check Bottom Panel Clicks
+      if (pos.y >= 530) {
+        // Pause Button
+        if (Math.hypot(pos.x - 35, pos.y - 580) < 25) {
+          audio.playClick();
+          if (gameState === STATES.PLAY) gameState = STATES.PAUSE;
+          else if (gameState === STATES.PAUSE) gameState = STATES.PLAY;
+          return;
+        }
+        // Booster 1: Slow Belt
+        if (Math.hypot(pos.x - 110, pos.y - 575) < 30) {
+          useBooster('slow');
+          return;
+        }
+        // Booster 2: Auto Trash
+        if (Math.hypot(pos.x - 180, pos.y - 575) < 30) {
+          useBooster('auto');
+          return;
+        }
+        // Booster 3: Mega Stamp
+        if (Math.hypot(pos.x - 250, pos.y - 575) < 30) {
+          useBooster('mega');
+          return;
+        }
+        // Shop Button
+        if (Math.hypot(pos.x - 325, pos.y - 580) < 25) {
+          audio.playClick();
+          if (gameState === STATES.PLAY) gameState = STATES.SHOP;
+          return;
+        }
+      }
+
+      // Screen Overlays Interactions
+      if (gameState === STATES.TITLE) {
+        if (pos.x >= 90 && pos.x <= 270 && pos.y >= 490 && pos.y <= 544) {
+          audio.playClick();
+          score = 0;
+          startStage(1);
+        }
+      } else if (gameState === STATES.PAUSE) {
+        if (pos.x >= 100 && pos.x <= 260 && pos.y >= 340 && pos.y <= 388) {
+          audio.playClick();
+          gameState = STATES.PLAY;
+        }
+      } else if (gameState === STATES.SHOP) {
+        if (pos.x >= 220 && pos.x <= 300 && pos.y >= 250 && pos.y <= 285) {
+          coins += 100;
+          audio.playJust();
+          saveStorage();
+        } else if (pos.x >= 110 && pos.x <= 250 && pos.y >= 480 && pos.y <= 524) {
+          audio.playClick();
+          gameState = STATES.PLAY;
+        }
+      } else if (gameState === STATES.CLEAR) {
+        if (pos.x >= 90 && pos.x <= 270 && pos.y >= 380 && pos.y <= 432) {
+          audio.playClick();
+          startStage(stage + 1);
+        }
+      } else if (gameState === STATES.GAMEOVER) {
+        if (pos.x >= 90 && pos.x <= 270 && pos.y >= 380 && pos.y <= 432) {
+          audio.playClick();
+          score = 0;
+          startStage(1);
+        }
+      }
+    }
+
+    function handlePointerUp(e) {
+      if (!pointerDownPos) return;
+      const endPos = e.changedTouches ? {
+        x: (e.changedTouches[0].clientX - canvas.getBoundingClientRect().left) * (LOGICAL_WIDTH / canvas.getBoundingClientRect().width),
+        y: (e.changedTouches[0].clientY - canvas.getBoundingClientRect().top) * (LOGICAL_HEIGHT / canvas.getBoundingClientRect().height)
+      } : getCanvasCoords(e);
+
+      const dx = endPos.x - pointerDownPos.x;
+      const dy = endPos.y - pointerDownPos.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (gameState === STATES.PLAY && pointerDownPos.y < 530) {
+        if (dist > 25) {
+          // Swipe / Flick action
+          triggerFlick(pointerDownPos.x, pointerDownPos.y, endPos.x, endPos.y);
+        } else {
+          // Single Tap action -> Trigger Stamp Press Machine!
+          triggerPress();
+        }
+      }
+      pointerDownPos = null;
+    }
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('mouseup', handlePointerUp);
+    window.addEventListener('touchstart', handlePointerDown, { passive: false });
+    window.addEventListener('touchend', handlePointerUp, { passive: false });
+
+    // --- Main Game Loop ---
+    function gameLoop(timestamp) {
+      const dt = Math.min(0.1, (timestamp - lastTime) / 1000);
+      lastTime = timestamp;
+
+      update(dt);
+      render();
+
+      requestAnimationFrame(gameLoop);
+    }
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
