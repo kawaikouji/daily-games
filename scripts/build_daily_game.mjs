@@ -198,17 +198,40 @@ async function generateImageAsset(asset, referenceImageInfo, outPath) {
   return false;
 }
 
-async function generateHtmlWithGemini(specText, folderName, imageInfo, generatedAssets) {
+async function generateHtmlWithGemini(specText, folderName, imageInfo, assets, usingDriveParts = false) {
   const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
-  const assetListText = generatedAssets.length
-    ? `AVAILABLE AI-GENERATED IMAGE ASSETS IN ./assets/ (USE THESE IN THE GAME!):
-${generatedAssets.map((a) => `- "./assets/${a.filename}" (${a.id}, transparent_chroma_key: ${a.transparent})`).join('\n')}
+  let assetListText = '';
+  if (usingDriveParts && assets.length) {
+    assetListText = `DRIVE PART ASSETS IN ./assets/ (MANDATORY TO LOAD AND RENDER VIA CANVAS drawImage!):
+${assets.map((a) => '- "./assets/' + a.filename + '" (' + a.id + ', Drive file: ' + a.driveName + ')').join('\n')}
+
+SPRITE SHEET SLICING & CHROMA-KEY SPECIFICATION:
+1. Background: Draw "./assets/bg.*" covering the full 360x640 Canvas.
+2. Character Sheet "./assets/chars.*": A 2x2 grid sprite sheet.
+   - Top-left (0,0): Hero / Player / Manager
+   - Top-right (w/2, 0): Target / Collectible / Burger
+   - Bottom-left (0, h/2): Obstacle / Enemy
+   - Bottom-right (w/2, h/2): Stamp / Special / Fever reward
+   Slice each quadrant using ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh).
+3. UI Buttons Sheet "./assets/ui.*": A 5-button horizontal strip divided into 5 equal columns (w/5 each):
+   - Columns 0..2: Bottom 3 booster buttons
+   - Column 3: Pause button
+   - Column 4: Shop button
+   Slice each button using ctx.drawImage(img, i * (img.width / 5), 0, img.width / 5, img.height, dx, dy, dw, dh).
+4. Transparent Sprite Helper loadSprite(src):
+   Draw image to offscreen canvas. Check pixel (0,0) alpha. If alpha === 0, use directly. If alpha > 0, perform edge BFS flood-fill keying matching outer border color (distance < 65, feathered 45-75) so inner whites stay intact.
+5. Always keep Canvas 2D vector fallback ONLY while images are loading (img.complete === false). Once loaded, the images MUST be used!`;
+  } else if (assets.length) {
+    assetListText = `AVAILABLE AI-GENERATED IMAGE ASSETS IN ./assets/ (USE THESE IN THE GAME!):
+${assets.map((a) => '- "./assets/' + a.filename + '" (' + a.id + ', transparent_chroma_key: ' + a.transparent + ')').join('\n')}
 
 CRITICAL SPRITE LOADING & CHROMA-KEY TRANSPARENCY HELPER:
 - Load "./assets/bg.png" (if listed) and draw it as the scrolling/layered background with cover scaling.
-- For sprite assets (hero.png, enemy.png, item.png) where transparent_chroma_key is true, they were generated on a solid flat background color. You MUST write a clean JS helper 'loadTransparentSprite(src)' that draws the image onto an offscreen canvas, samples the corner pixel (0,0) as the background color, and runs a fast edge flood-fill (BFS from all 4 outer borders) setting connected background-colored pixels (color distance < 65, with soft alpha feathering between 45 and 75) to alpha = 0 so interior white eyes/highlights stay 100% intact!
-- Always keep a Canvas 2D fallback drawing if an image hasn't finished loading yet.`
-    : `No external image files were generated; use rich layered Canvas 2D vector illustration.`;
+- For sprite assets (hero.png, enemy.png, item.png) where transparent_chroma_key is true, they were generated on a solid flat background color. You MUST write a clean JS helper loadTransparentSprite(src) that draws the image onto an offscreen canvas, samples the corner pixel (0,0) as the background color, and runs a fast edge flood-fill (BFS from all 4 outer borders) setting connected background-colored pixels (color distance < 65, with soft alpha feathering between 45 and 75) to alpha = 0 so interior white eyes/highlights stay 100% intact!
+- Always keep a Canvas 2D fallback drawing if an image hasn't finished loading yet.`;
+  } else {
+    assetListText = `No external image files were generated; use rich layered Canvas 2D vector illustration.`;
+  }
 
   const prompt = `You are a top-tier HTML5 Canvas mobile casual game developer and UI/UX artist.
 Based on the attached REFERENCE MOCKUP SCREENSHOT IMAGE, the AI-generated game assets, and the Japanese game specification document (${folderName}), build a complete, polished, visually stunning HTML5/Canvas game.
@@ -235,6 +258,15 @@ ${specText}`;
         data: imageInfo.base64,
       },
     });
+  }
+  if (usingDriveParts) {
+    for (const asset of assets) {
+      if (asset.base64) {
+        parts.push({
+          inlineData: { mimeType: asset.mimeType || 'image/png', data: asset.base64 },
+        });
+      }
+    }
   }
 
   let lastError = null;
@@ -400,26 +432,67 @@ async function main() {
     token,
     `'${targetFolder.id}' in parents and mimeType contains 'image/' and trashed = false`
   );
+  const validImages = images.filter((img) => !img.name.startsWith('【旧_'));
   let imageInfo = null;
-  if (images.length) {
-    console.log(`Found mockup image: ${images[0].name} (${images[0].mimeType})`);
-    const base64 = await downloadDriveFileBase64(token, images[0].id);
-    imageInfo = { mimeType: images[0].mimeType, base64 };
+  const mockupDocImage =
+    validImages.find((img) => img.name.startsWith('【画面イメージ】')) ||
+    validImages.find((img) => !img.name.startsWith('【パーツ_'));
+  if (mockupDocImage) {
+    console.log(`Found mockup image: ${mockupDocImage.name} (${mockupDocImage.mimeType})`);
+    const base64 = await downloadDriveFileBase64(token, mockupDocImage.id);
+    imageInfo = { mimeType: mockupDocImage.mimeType, base64 };
+  }
+
+  const driveParts = [];
+  const bgPart = validImages.find((img) => img.name.startsWith('【パーツ_背景'));
+  const charsPart = validImages.find((img) => img.name.startsWith('【パーツ_キャラ'));
+  const uiPart = validImages.find((img) => img.name.startsWith('【パーツ_UI'));
+
+  fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
+
+  if (bgPart) {
+    const bgExt = bgPart.mimeType === 'image/png' ? 'bg.png' : 'bg.jpg';
+    const base64 = await downloadDriveFileBase64(token, bgPart.id);
+    fs.writeFileSync(path.join(outDir, 'assets', bgExt), Buffer.from(base64, 'base64'));
+    driveParts.push({ id: 'bg', filename: bgExt, mimeType: bgPart.mimeType, base64, driveName: bgPart.name });
+    console.log(`Saved Drive asset: ${bgExt}`);
+  }
+
+  if (charsPart) {
+    const charsExt = charsPart.mimeType === 'image/png' ? 'chars.png' : 'chars.jpg';
+    const base64 = await downloadDriveFileBase64(token, charsPart.id);
+    fs.writeFileSync(path.join(outDir, 'assets', charsExt), Buffer.from(base64, 'base64'));
+    driveParts.push({ id: 'chars', filename: charsExt, mimeType: charsPart.mimeType, base64, driveName: charsPart.name });
+    console.log(`Saved Drive asset: ${charsExt}`);
+  }
+
+  if (uiPart) {
+    const uiExt = uiPart.mimeType === 'image/png' ? 'ui.png' : 'ui.jpg';
+    const base64 = await downloadDriveFileBase64(token, uiPart.id);
+    fs.writeFileSync(path.join(outDir, 'assets', uiExt), Buffer.from(base64, 'base64'));
+    driveParts.push({ id: 'ui', filename: uiExt, mimeType: uiPart.mimeType, base64, driveName: uiPart.name });
+    console.log(`Saved Drive asset: ${uiExt}`);
   }
 
   const specText = await exportGoogleDocText(token, docs[0].id);
   console.log(`Exported spec doc (${specText.length} chars). Planning visual assets...`);
 
-  const plannedAssets = await planVisualAssets(specText, targetFolder.name, imageInfo);
-  const generatedAssets = [];
-  for (const asset of plannedAssets) {
-    const assetPath = path.join(outDir, 'assets', asset.filename);
-    const ok = await generateImageAsset(asset, imageInfo, assetPath);
-    if (ok) generatedAssets.push(asset);
+  let finalAssets = [];
+  const usingDriveParts = driveParts.length > 0;
+  if (usingDriveParts) {
+    console.log(`Using ${driveParts.length} Drive part assets directly.`);
+    finalAssets = driveParts;
+  } else {
+    const plannedAssets = await planVisualAssets(specText, targetFolder.name, imageInfo);
+    for (const asset of plannedAssets) {
+      const assetPath = path.join(outDir, 'assets', asset.filename);
+      const ok = await generateImageAsset(asset, imageInfo, assetPath);
+      if (ok) finalAssets.push(asset);
+    }
   }
-  console.log(`Generated ${generatedAssets.length} image assets. Generating HTML5 game...`);
+  console.log(`Ready with ${finalAssets.length} image assets (usingDriveParts: ${usingDriveParts}). Generating HTML5 game...`);
 
-  const gameHtml = await generateHtmlWithGemini(specText, targetFolder.name, imageInfo, generatedAssets);
+  const gameHtml = await generateHtmlWithGemini(specText, targetFolder.name, imageInfo, finalAssets, usingDriveParts);
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(outFile, gameHtml, 'utf8');
   console.log(`Saved ${outFile}`);
