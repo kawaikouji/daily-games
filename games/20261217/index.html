@@ -1,0 +1,1621 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>守れ！白銀の城ガード</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  body, html {
+    width: 100%; height: 100%;
+    background-color: #0b1329;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+    touch-action: none;
+  }
+  #gameContainer {
+    position: relative;
+    width: 100vw; height: 100vh;
+    max-width: 450px; max-height: 800px;
+    display: flex; justify-content: center; align-items: center;
+  }
+  canvas {
+    width: 100%; height: 100%;
+    object-fit: contain;
+    background: #0f172a;
+    box-shadow: 0 0 25px rgba(0, 180, 255, 0.3);
+  }
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+</div>
+
+<script>
+// --- AUDIO SYSTEM (Web Audio API) ---
+class SoundManager {
+  constructor() {
+    this.ctx = null;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  play(type) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    if (type === 'summon') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(400, now);
+      osc.frequency.exponentialRampToValueAtTime(800, now + 0.15);
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } else if (type === 'merge') {
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((freq, i) => {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(freq, now + i * 0.05);
+        g.gain.setValueAtTime(0.25, now + i * 0.05);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.05 + 0.25);
+        o.connect(g);
+        g.connect(this.ctx.destination);
+        o.start(now + i * 0.05);
+        o.stop(now + i * 0.05 + 0.25);
+      });
+    } else if (type === 'shoot') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(600, now);
+      osc.frequency.exponentialRampToValueAtTime(200, now + 0.08);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    } else if (type === 'hit') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(40, now + 0.1);
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    } else if (type === 'blizzard') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(300, now);
+      osc.frequency.linearRampToValueAtTime(150, now + 0.5);
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    } else if (type === 'heal') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.3);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    } else if (type === 'meteor') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(120, now);
+      osc.frequency.exponentialRampToValueAtTime(30, now + 0.6);
+      gain.gain.setValueAtTime(0.4, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
+      osc.start(now);
+      osc.stop(now + 0.6);
+    } else if (type === 'fever') {
+      const feverNotes = [523.25, 659.25, 783.99, 1046.50, 1318.51];
+      feverNotes.forEach((f, i) => {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f, now + i * 0.06);
+        g.gain.setValueAtTime(0.2, now + i * 0.06);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.3);
+        o.connect(g);
+        g.connect(this.ctx.destination);
+        o.start(now + i * 0.06);
+        o.stop(now + i * 0.06 + 0.3);
+      });
+    } else if (type === 'click') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(800, now);
+      gain.gain.setValueAtTime(0.1, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.04);
+      osc.start(now);
+      osc.stop(now + 0.04);
+    }
+  }
+}
+
+const sounds = new SoundManager();
+
+// --- ASSET LOADER & CHROMA KEY PROCESSOR ---
+const rawAssets = {
+  bg: './assets/bg.jpg',
+  chars: './assets/chars.png',
+  ui: './assets/ui.png'
+};
+
+const images = {};
+let assetsLoaded = false;
+
+function processChromaKey(img) {
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imgData.data;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    const bgR = data[0], bgG = data[1], bgB = data[2], bgA = data[3];
+
+    // If pixel 0,0 is transparent, use directly
+    if (bgA === 0) return canvas;
+
+    const visited = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h * 2);
+    let head = 0, tail = 0;
+
+    function push(x, y) {
+      const idx = y * w + x;
+      if (!visited[idx]) {
+        visited[idx] = 1;
+        queue[tail++] = x;
+        queue[tail++] = y;
+      }
+    }
+
+    for (let x = 0; x < w; x++) { push(x, 0); push(x, h - 1); }
+    for (let y = 0; y < h; y++) { push(0, y); push(w - 1, y); }
+
+    while (head < tail) {
+      const x = queue[head++];
+      const y = queue[head++];
+      const pIdx = (y * w + x) * 4;
+
+      const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2];
+      const dist = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+
+      if (dist < 65) {
+        if (dist < 45) {
+          data[pIdx + 3] = 0;
+        } else {
+          const factor = (dist - 45) / (65 - 45);
+          data[pIdx + 3] = Math.floor(data[pIdx + 3] * factor);
+        }
+
+        if (x > 0) push(x - 1, y);
+        if (x < w - 1) push(x + 1, y);
+        if (y > 0) push(x, y - 1);
+        if (y < h - 1) push(x, y + 1);
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  } catch (e) {
+    console.warn("Chroma key processing fallback:", e);
+    return img;
+  }
+}
+
+function loadAssets(onComplete) {
+  let count = 0;
+  const keys = Object.keys(rawAssets);
+  keys.forEach(key => {
+    const img = new Image();
+    img.crossOrigin = "Anonymous";
+    img.onload = () => {
+      if (key === 'chars' || key === 'ui') {
+        images[key] = processChromaKey(img);
+      } else {
+        images[key] = img;
+      }
+      count++;
+      if (count === keys.length) {
+        assetsLoaded = true;
+        onComplete();
+      }
+    };
+    img.onerror = () => {
+      console.warn("Could not load " + rawAssets[key]);
+      count++;
+      if (count === keys.length) {
+        assetsLoaded = true;
+        onComplete();
+      }
+    };
+    img.src = rawAssets[key];
+  });
+}
+
+// --- GAME LOGIC & STATE ENGINE ---
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let dpr = window.devicePixelRatio || 1;
+function resizeCanvas() {
+  const container = document.getElementById('gameContainer');
+  const rect = container.getBoundingClientRect();
+  canvas.width = 360 * dpr;
+  canvas.height = 640 * dpr;
+  ctx.scale(dpr, dpr);
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// Game constants & Grid spec
+const GRID_ROWS = 4;
+const GRID_COLS = 4;
+const CELL_W = 60;
+const CELL_H = 48;
+const GRID_X = (360 - (GRID_COLS * CELL_W)) / 2; // 60
+const GRID_Y = 240;
+const CASTLE_Y = 475;
+
+// States
+const STATE = {
+  TITLE: 'TITLE',
+  PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
+  SHOP: 'SHOP',
+  GAME_OVER: 'GAME_OVER',
+  STAGE_CLEAR: 'STAGE_CLEAR'
+};
+
+let gameState = STATE.TITLE;
+
+// Variables
+let score = 0;
+let coins = 240;
+let stage = 1;
+let currentWave = 1;
+let totalWaves = 5;
+let waveEnemiesLeft = 35;
+let waveEnemiesSpawned = 0;
+let waveSpawnTimer = 0;
+
+let mana = 100;
+const maxMana = 200;
+let manaRegenRate = 5; // per sec
+
+let hearts = 3;
+let maxHearts = 3;
+
+let feverGauge = 0; // 0 to 100
+let isFever = false;
+let feverTimer = 0;
+const FEVER_DURATION = 10; // seconds
+
+let blizzardTimer = 0;
+let healBuffTimer = 0;
+
+let gridUnits = Array(GRID_ROWS * GRID_COLS).fill(null);
+let enemies = [];
+let projectiles = [];
+let particles = [];
+let floatingTexts = [];
+let meteors = [];
+
+let draggingUnit = null;
+let dragIndex = -1;
+let dragPos = { x: 0, y: 0 };
+
+let highScore = parseInt(localStorage.getItem('silver_castle_highscore') || '0', 10);
+
+// Helper functions for UI rendering
+function getGridPos(row, col) {
+  return {
+    x: GRID_X + col * CELL_W + CELL_W / 2,
+    y: GRID_Y + row * CELL_H + CELL_H / 2
+  };
+}
+
+function getGridCellIndexAt(x, y) {
+  if (x < GRID_X || x >= GRID_X + GRID_COLS * CELL_W) return -1;
+  if (y < GRID_Y || y >= GRID_Y + GRID_ROWS * CELL_H) return -1;
+  const col = Math.floor((x - GRID_X) / CELL_W);
+  const row = Math.floor((y - GRID_Y) / CELL_H);
+  return row * GRID_COLS + col;
+}
+
+// Unit definition
+class Unit {
+  constructor(row, col, level = 1) {
+    this.row = row;
+    this.col = col;
+    this.level = level; // 1, 2, 3
+    this.cooldown = 0;
+    this.bobPhase = Math.random() * Math.PI * 2;
+  }
+  getDamage() {
+    let base = this.level === 1 ? 15 : this.level === 2 ? 35 : 85;
+    if (healBuffTimer > 0) base *= 1.5;
+    return base;
+  }
+  getAttackSpeed() {
+    let spd = this.level === 1 ? 1.0 : this.level === 2 ? 0.85 : 0.6;
+    if (isFever) spd /= 2.5;
+    return spd;
+  }
+  getRange() {
+    return 300;
+  }
+}
+
+// Enemy definition
+class Enemy {
+  constructor(lane, type = 'normal') {
+    this.lane = lane; // 0..3
+    this.x = GRID_X + lane * CELL_W + CELL_W / 2;
+    this.y = 135;
+    this.type = type; // 'normal', 'fast', 'giant', 'boss'
+    
+    if (type === 'fast') {
+      this.hp = 35 + (stage - 1) * 20;
+      this.speed = 42;
+      this.scoreVal = 75;
+      this.size = 28;
+    } else if (type === 'giant') {
+      this.hp = 160 + (stage - 1) * 60;
+      this.speed = 18;
+      this.scoreVal = 150;
+      this.size = 40;
+    } else if (type === 'boss') {
+      this.hp = 650 + (stage - 1) * 250;
+      this.speed = 12;
+      this.scoreVal = 500;
+      this.size = 52;
+    } else {
+      this.hp = 45 + (stage - 1) * 15;
+      this.speed = 26;
+      this.scoreVal = 50;
+      this.size = 32;
+    }
+    this.maxHp = this.hp;
+    this.slowTimer = 0;
+    this.bobPhase = Math.random() * Math.PI * 2;
+  }
+}
+
+// Projectile
+class Projectile {
+  constructor(x, y, target, damage, isAoE = false, level = 1) {
+    this.x = x;
+    this.y = y;
+    this.target = target;
+    this.damage = damage;
+    this.speed = 320;
+    this.isAoE = isAoE;
+    this.level = level;
+  }
+}
+
+// Particle & Floating Text
+function addSparkle(x, y, color = '#38BDF8') {
+  particles.push({
+    x, y,
+    vx: (Math.random() - 0.5) * 60,
+    vy: (Math.random() - 0.5) * 60 - 30,
+    life: 0.5,
+    maxLife: 0.5,
+    color,
+    size: Math.random() * 4 + 2
+  });
+}
+
+function addFloatingText(text, x, y, color = '#FFFFFF', scale = 1.0) {
+  floatingTexts.push({
+    text, x, y, color, scale,
+    life: 0.9, maxLife: 0.9, vy: -35
+  });
+}
+
+// --- STAGE SETUP & RESET ---
+function initStage(stg = 1) {
+  stage = stg;
+  currentWave = 1;
+  totalWaves = 4 + stage;
+  waveEnemiesLeft = 25 + stage * 10;
+  waveEnemiesSpawned = 0;
+  waveSpawnTimer = 0;
+  enemies = [];
+  projectiles = [];
+  particles = [];
+  floatingTexts = [];
+  meteors = [];
+  blizzardTimer = 0;
+  healBuffTimer = 0;
+  isFever = false;
+  feverGauge = 0;
+
+  if (stg === 1) {
+    hearts = 3;
+    score = 0;
+    coins = 240;
+    mana = 100;
+    gridUnits = Array(GRID_ROWS * GRID_COLS).fill(null);
+    // Starter units
+    gridUnits[10] = new Unit(2, 2, 1);
+    gridUnits[14] = new Unit(3, 2, 1);
+    gridUnits[13] = new Unit(3, 1, 1);
+  }
+}
+
+function spawnUnit() {
+  const summonCost = 50;
+  if (mana < summonCost) {
+    addFloatingText("NO MANA!", 180, 500, "#EF4444");
+    return false;
+  }
+  // Find empty cell
+  const emptyIndices = [];
+  gridUnits.forEach((u, i) => { if (!u) emptyIndices.push(i); });
+  if (emptyIndices.length === 0) {
+    addFloatingText("GRID FULL!", 180, 500, "#EF4444");
+    return false;
+  }
+  mana -= summonCost;
+  const randomIndex = emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
+  const row = Math.floor(randomIndex / GRID_COLS);
+  const col = randomIndex % GRID_COLS;
+  gridUnits[randomIndex] = new Unit(row, col, 1);
+  const pos = getGridPos(row, col);
+  for (let i = 0; i < 10; i++) addSparkle(pos.x, pos.y, '#38BDF8');
+  sounds.play('summon');
+  return true;
+}
+
+// --- BOOSTER ACTIONS ---
+function triggerBlizzard() {
+  const cost = 60;
+  if (mana < cost && coins < 50) {
+    addFloatingText("NEED 60 MANA / 50 COINS", 180, 560, "#F59E0B");
+    return;
+  }
+  if (mana >= cost) mana -= cost; else coins -= 50;
+  blizzardTimer = 4.0;
+  sounds.play('blizzard');
+  addFloatingText("BLIZZARD!", 180, 300, "#38BDF8", 1.4);
+}
+
+function triggerHealWall() {
+  const cost = 80;
+  if (mana < cost && coins < 70) {
+    addFloatingText("NEED 80 MANA / 70 COINS", 180, 560, "#F59E0B");
+    return;
+  }
+  if (mana >= cost) mana -= cost; else coins -= 70;
+  if (hearts < maxHearts) hearts++;
+  healBuffTimer = 6.0;
+  sounds.play('heal');
+  addFloatingText("HEAL & BUFF!", 180, 300, "#22C55E", 1.4);
+}
+
+function triggerMeteor() {
+  const cost = 100;
+  if (mana < cost && coins < 100) {
+    addFloatingText("NEED 100 MANA / 100 COINS", 180, 560, "#F59E0B");
+    return;
+  }
+  if (mana >= cost) mana -= cost; else coins -= 100;
+  sounds.play('meteor');
+  for (let i = 0; i < 7; i++) {
+    meteors.push({
+      x: 40 + Math.random() * 280,
+      y: -50 - Math.random() * 100,
+      targetX: 40 + Math.random() * 280,
+      targetY: 150 + Math.random() * 250,
+      progress: 0,
+      speed: 1.8 + Math.random() * 0.5
+    });
+  }
+  addFloatingText("METEOR STAR!", 180, 300, "#FACC15", 1.4);
+}
+
+// --- UPDATE GAME LOOP ---
+let lastTime = performance.now();
+
+function update(dt) {
+  if (gameState !== STATE.PLAYING) return;
+
+  // Mana Regen
+  const currentRegen = isFever ? manaRegenRate * 2 : manaRegenRate;
+  mana = Math.min(maxMana, mana + currentRegen * dt);
+
+  // Timers
+  if (blizzardTimer > 0) blizzardTimer -= dt;
+  if (healBuffTimer > 0) healBuffTimer -= dt;
+
+  // Fever Manager
+  if (isFever) {
+    feverTimer -= dt;
+    if (feverTimer <= 0) {
+      isFever = false;
+      feverGauge = 0;
+    }
+  }
+
+  // Wave Spawner
+  if (waveEnemiesSpawned < waveEnemiesLeft) {
+    waveSpawnTimer += dt;
+    const interval = Math.max(0.6, 2.2 - stage * 0.2 - (currentWave * 0.15));
+    if (waveSpawnTimer >= interval) {
+      waveSpawnTimer = 0;
+      const lane = Math.floor(Math.random() * 4);
+      let type = 'normal';
+      const rand = Math.random();
+      if (currentWave === totalWaves && waveEnemiesSpawned === waveEnemiesLeft - 1 && stage >= 2) {
+        type = 'boss';
+      } else if (rand < 0.25) {
+        type = 'fast';
+      } else if (rand < 0.45) {
+        type = 'giant';
+      }
+      enemies.push(new Enemy(lane, type));
+      waveEnemiesSpawned++;
+    }
+  } else if (enemies.length === 0) {
+    // Wave Complete
+    if (currentWave < totalWaves) {
+      currentWave++;
+      waveEnemiesSpawned = 0;
+      waveEnemiesLeft = 20 + currentWave * 8;
+      coins += 40;
+      addFloatingText(`WAVE ${currentWave} START!`, 180, 220, "#38BDF8", 1.3);
+    } else {
+      // Stage Clear!
+      gameState = STATE.STAGE_CLEAR;
+      sounds.play('fever');
+      if (score > highScore) {
+        highScore = score;
+        localStorage.setItem('silver_castle_highscore', highScore);
+      }
+    }
+  }
+
+  // Enemies Update
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    let spd = e.speed;
+    if (blizzardTimer > 0) spd *= 0.3;
+    if (e.slowTimer > 0) {
+      spd *= 0.7;
+      e.slowTimer -= dt;
+    }
+    e.y += spd * dt;
+    e.bobPhase += dt * 8;
+
+    // Reach Gate
+    if (e.y >= CASTLE_Y) {
+      enemies.splice(i, 1);
+      hearts--;
+      sounds.play('hit');
+      addFloatingText("-1 HEART!", 180, 470, "#EF4444", 1.2);
+      if (hearts <= 0) {
+        gameState = STATE.GAME_OVER;
+        sounds.play('hit');
+        if (score > highScore) {
+          highScore = score;
+          localStorage.setItem('silver_castle_highscore', highScore);
+        }
+      }
+    }
+  }
+
+  // Units Attack Logic
+  gridUnits.forEach(u => {
+    if (!u) return;
+    u.bobPhase += dt * 5;
+    u.cooldown -= dt;
+
+    if (u.cooldown <= 0) {
+      // Find nearest enemy
+      const uPos = getGridPos(u.row, u.col);
+      let target = null;
+      let minDist = 9999;
+
+      enemies.forEach(e => {
+        if (e.y < uPos.y + 30) { // Shoot enemies above unit
+          const dist = Math.hypot(e.x - uPos.x, e.y - uPos.y);
+          if (dist < u.getRange() && dist < minDist) {
+            minDist = dist;
+            target = e;
+          }
+        }
+      });
+
+      if (target) {
+        u.cooldown = u.getAttackSpeed();
+        const isAoE = u.level === 3;
+        projectiles.push(new Projectile(uPos.x, uPos.y - 15, target, u.getDamage(), isAoE, u.level));
+        sounds.play('shoot');
+      }
+    }
+  });
+
+  // Projectiles Update
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    const dx = p.target.x - p.x;
+    const dy = p.target.y - p.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < 15 || !enemies.includes(p.target)) {
+      // Hit!
+      if (enemies.includes(p.target)) {
+        let isCrit = isFever || Math.random() < 0.2;
+        let dmg = isCrit ? Math.floor(p.damage * 1.5) : p.damage;
+        
+        p.target.hp -= dmg;
+        if (p.level >= 2) p.target.slowTimer = 2.0;
+
+        addFloatingText(isCrit ? `${dmg} CRIT!` : `${dmg}`, p.target.x, p.target.y - 10, isCrit ? "#FACC15" : "#BAE6FD", isCrit ? 1.2 : 0.9);
+        sounds.play('hit');
+
+        if (p.isAoE) {
+          // Splash Damage
+          enemies.forEach(other => {
+            if (other !== p.target && Math.hypot(other.x - p.target.x, other.y - p.target.y) < 60) {
+              other.hp -= Math.floor(dmg * 0.5);
+            }
+          });
+          for (let k = 0; k < 12; k++) addSparkle(p.target.x, p.target.y, '#38BDF8');
+        }
+
+        // Enemy Defeated Check
+        if (p.target.hp <= 0) {
+          const eIdx = enemies.indexOf(p.target);
+          if (eIdx !== -1) {
+            enemies.splice(eIdx, 1);
+            score += p.target.scoreVal;
+            coins += Math.floor(p.target.scoreVal / 10);
+            
+            // Fever Gain
+            if (!isFever) {
+              feverGauge = Math.min(100, feverGauge + 8);
+              if (feverGauge >= 100) {
+                isFever = true;
+                feverTimer = FEVER_DURATION;
+                sounds.play('fever');
+                addFloatingText("AURORA FEVER!!", 180, 120, "#FACC15", 1.5);
+              }
+            }
+          }
+        }
+      }
+      projectiles.splice(i, 1);
+    } else {
+      p.x += (dx / dist) * p.speed * dt;
+      p.y += (dy / dist) * p.speed * dt;
+    }
+  }
+
+  // Meteors Update
+  for (let i = meteors.length - 1; i >= 0; i--) {
+    const m = meteors[i];
+    m.progress += m.speed * dt;
+    m.x += (m.targetX - m.x) * m.speed * dt;
+    m.y += (m.targetY - m.y) * m.speed * dt;
+
+    if (m.y >= m.targetY || m.progress >= 1.0) {
+      // Explode
+      for (let k = 0; k < 15; k++) addSparkle(m.targetX, m.targetY, '#FACC15');
+      enemies.forEach(e => {
+        if (Math.hypot(e.x - m.targetX, e.y - m.targetY) < 70) {
+          e.hp -= 120;
+          if (e.hp <= 0) {
+            const idx = enemies.indexOf(e);
+            if (idx !== -1) {
+              enemies.splice(idx, 1);
+              score += e.scoreVal;
+              coins += 5;
+            }
+          }
+        }
+      });
+      meteors.splice(i, 1);
+    }
+  }
+
+  // Particles & Floating Text
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i];
+    pt.life -= dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    if (pt.life <= 0) particles.splice(i, 1);
+  }
+
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    const ft = floatingTexts[i];
+    ft.life -= dt;
+    ft.y += ft.vy * dt;
+    if (ft.life <= 0) floatingTexts.splice(i, 1);
+  }
+}
+
+// --- RENDER GAME SCENE ---
+function render() {
+  ctx.clearRect(0, 0, 360, 640);
+
+  // 1. BACKGROUND
+  if (assetsLoaded && images.bg) {
+    ctx.drawImage(images.bg, 0, 0, 360, 640);
+  } else {
+    // Canvas 2D Fallback
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, 640);
+    bgGrad.addColorStop(0, '#bae6fd');
+    bgGrad.addColorStop(0.5, '#e0f2fe');
+    bgGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, 360, 640);
+  }
+
+  // Blizzard Overlay Filter
+  if (blizzardTimer > 0) {
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.25)';
+    ctx.fillRect(0, 0, 360, 640);
+  }
+
+  // 2. DEFENSE GRID TILE RENDER
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const gx = GRID_X + c * CELL_W;
+      const gy = GRID_Y + r * CELL_H;
+      
+      // Ice Cell Frame
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(gx + 2, gy + 2, CELL_W - 4, CELL_H - 4, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      // Highlight Drag Destination
+      if (draggingUnit) {
+        const hoverIdx = getGridCellIndexAt(dragPos.x, dragPos.y);
+        const thisIdx = r * GRID_COLS + c;
+        if (hoverIdx === thisIdx) {
+          const targetUnit = gridUnits[thisIdx];
+          if (!targetUnit) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+            ctx.fillRect(gx + 2, gy + 2, CELL_W - 4, CELL_H - 4);
+          } else if (targetUnit.level === draggingUnit.level && targetUnit.level < 3 && thisIdx !== dragIndex) {
+            ctx.fillStyle = 'rgba(34, 197, 94, 0.5)';
+            ctx.fillRect(gx + 2, gy + 2, CELL_W - 4, CELL_H - 4);
+            ctx.strokeStyle = '#22C55E';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(gx + 2, gy + 2, CELL_W - 4, CELL_H - 4);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. CASTLE GATE LINE
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.6)';
+  ctx.fillRect(0, CASTLE_Y, 360, 50);
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, CASTLE_Y);
+  ctx.lineTo(360, CASTLE_Y);
+  ctx.stroke();
+
+  // Castle Gate Health Hearts
+  for (let h = 0; h < maxHearts; h++) {
+    const hx = 180 - (maxHearts * 20) / 2 + h * 24 + 10;
+    const hy = CASTLE_Y + 25;
+    ctx.fillStyle = h < hearts ? '#EF4444' : '#475569';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 4. ENEMIES RENDER
+  enemies.forEach(e => {
+    ctx.save();
+    ctx.translate(e.x, e.y + Math.sin(e.bobPhase) * 3);
+
+    if (assetsLoaded && images.chars) {
+      // Bottom-left quadrant: Snowman Goblin (0, h/2, w/2, h/2)
+      const sw = images.chars.width / 2;
+      const sh = images.chars.height / 2;
+      ctx.drawImage(images.chars, 0, sh, sw, sh, -e.size / 2, -e.size / 2, e.size, e.size);
+    } else {
+      // Fallback
+      ctx.fillStyle = e.type === 'boss' ? '#A855F7' : e.type === 'fast' ? '#38BDF8' : '#F1F5F9';
+      ctx.beginPath();
+      ctx.arc(0, 0, e.size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Slow effect indicator
+    if (e.slowTimer > 0 || blizzardTimer > 0) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+      ctx.beginPath();
+      ctx.arc(0, 0, e.size / 2 + 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Health Bar
+    const hpW = e.size;
+    const hpH = 4;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(-hpW / 2, -e.size / 2 - 8, hpW, hpH);
+    ctx.fillStyle = e.type === 'boss' ? '#A855F7' : '#22C55E';
+    ctx.fillRect(-hpW / 2, -e.size / 2 - 8, hpW * (Math.max(0, e.hp) / e.maxHp), hpH);
+
+    ctx.restore();
+  });
+
+  // 5. UNITS RENDER (In Grid)
+  gridUnits.forEach((u, idx) => {
+    if (!u || idx === dragIndex) return;
+    const pos = getGridPos(u.row, u.col);
+    renderUnitSprite(u, pos.x, pos.y);
+  });
+
+  // Render Dragged Unit
+  if (draggingUnit) {
+    renderUnitSprite(draggingUnit, dragPos.x, dragPos.y, true);
+  }
+
+  // 6. PROJECTILES RENDER
+  projectiles.forEach(p => {
+    ctx.fillStyle = p.level === 3 ? '#FACC15' : p.level === 2 ? '#38BDF8' : '#BAE6FD';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.level === 3 ? 6 : 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sparkle tail
+    addSparkle(p.x, p.y, ctx.fillStyle);
+  });
+
+  // 7. METEORS RENDER
+  meteors.forEach(m => {
+    ctx.fillStyle = '#F59E0B';
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
+    ctx.fill();
+    // Fire tail
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y);
+    ctx.lineTo(m.x - 15, m.y - 25);
+    ctx.stroke();
+  });
+
+  // 8. PARTICLES & FLOATING TEXTS
+  particles.forEach(pt => {
+    ctx.fillStyle = pt.color;
+    ctx.globalAlpha = pt.life / pt.maxLife;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1.0;
+  });
+
+  floatingTexts.forEach(ft => {
+    ctx.save();
+    ctx.font = `900 ${Math.floor(14 * ft.scale)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 3;
+    ctx.strokeText(ft.text, ft.x, ft.y);
+    ctx.fillStyle = ft.color;
+    ctx.fillText(ft.text, ft.x, ft.y);
+    ctx.restore();
+  });
+
+  // 9. TOP HUD & RIBBONS
+  renderTopHUD();
+
+  // 10. BOTTOM CONTROL PANEL & BOOSTERS
+  renderBottomControls();
+
+  // 11. OVERLAYS (Title, Pause, GameOver, Shop, Clear)
+  if (gameState === STATE.TITLE) renderTitleOverlay();
+  if (gameState === STATE.PAUSED) renderPauseOverlay();
+  if (gameState === STATE.SHOP) renderShopOverlay();
+  if (gameState === STATE.GAME_OVER) renderGameOverOverlay();
+  if (gameState === STATE.STAGE_CLEAR) renderStageClearOverlay();
+}
+
+function renderUnitSprite(u, x, y, isDragging = false) {
+  ctx.save();
+  ctx.translate(x, y + (isDragging ? 0 : Math.sin(u.bobPhase) * 2));
+  
+  if (isDragging) {
+    ctx.scale(1.15, 1.15);
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 10;
+  }
+
+  // Aura depending on unit level
+  if (u.level === 2) {
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.3)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (u.level === 3) {
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 24, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (assetsLoaded && images.chars) {
+    // Top-left quadrant: Hero Knight (0, 0, w/2, h/2)
+    const sw = images.chars.width / 2;
+    const sh = images.chars.height / 2;
+    ctx.drawImage(images.chars, 0, 0, sw, sh, -20, -22, 40, 44);
+  } else {
+    // Fallback
+    ctx.fillStyle = u.level === 3 ? '#FACC15' : u.level === 2 ? '#38BDF8' : '#F8FAFC';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Level Badge Star
+  ctx.fillStyle = u.level === 3 ? '#FACC15' : u.level === 2 ? '#38BDF8' : '#94A3B8';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.5;
+  ctx.font = '900 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.beginPath();
+  ctx.arc(14, 12, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#0F172A';
+  ctx.fillText(`L${u.level}`, 14, 15);
+
+  ctx.restore();
+}
+
+function renderTopHUD() {
+  // Top Banner Frame (Silver ribbon with Gold trim)
+  const hudGrad = ctx.createLinearGradient(0, 0, 0, 138);
+  hudGrad.addColorStop(0, 'rgba(15, 23, 42, 0.9)');
+  hudGrad.addColorStop(1, 'rgba(15, 23, 42, 0.2)');
+  ctx.fillStyle = hudGrad;
+  ctx.fillRect(0, 0, 360, 138);
+
+  // 1. Top Bar: SCORE (left), STAGE (center), COIN (right)
+  // Left: Score Ribbon Badge
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(10, 10, 105, 30, 15);
+  ctx.fill();
+  ctx.stroke();
+  
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '900 10px sans-serif';
+  ctx.fillText('SCORE', 20, 23);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 12px sans-serif';
+  ctx.fillText(score.toLocaleString(), 20, 35);
+
+  // Center: STAGE Ribbon
+  ctx.fillStyle = '#38BDF8';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(125, 8, 110, 34, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 3;
+  ctx.strokeText(`STAGE ${stage}`, 180, 31);
+  ctx.fillText(`STAGE ${stage}`, 180, 31);
+
+  // Right: Coin Badge
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(245, 10, 105, 30, 15);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '900 13px sans-serif';
+  ctx.fillText(`🪙 ${coins}`, 255, 30);
+
+  // 2. Wave Progress Bar (y: 50..70)
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.8)';
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(50, 48, 260, 18, 9);
+  ctx.fill();
+  ctx.stroke();
+
+  const waveRatio = Math.min(1.0, waveEnemiesSpawned / waveEnemiesLeft);
+  ctx.fillStyle = '#38BDF8';
+  ctx.beginPath();
+  ctx.roundRect(52, 50, Math.max(0, 256 * waveRatio), 14, 7);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`WAVE ${currentWave} / ${totalWaves}`, 180, 61);
+
+  // 3. Feathered Rainbow FEVER Bar (y: 80..105)
+  const feverBarX = 50;
+  const feverBarY = 74;
+  const feverBarW = 260;
+  const feverBarH = 22;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(feverBarX, feverBarY, feverBarW, feverBarH, 11);
+  ctx.fill();
+  ctx.stroke();
+
+  // Rainbow Fill
+  const feverRatio = isFever ? (feverTimer / FEVER_DURATION) : (feverGauge / 100);
+  if (feverRatio > 0) {
+    const rGrad = ctx.createLinearGradient(feverBarX, 0, feverBarX + feverBarW, 0);
+    rGrad.addColorStop(0, '#EF4444');
+    rGrad.addColorStop(0.2, '#F59E0B');
+    rGrad.addColorStop(0.4, '#FACC15');
+    rGrad.addColorStop(0.6, '#22C55E');
+    rGrad.addColorStop(0.8, '#38BDF8');
+    rGrad.addColorStop(1, '#A855F7');
+    ctx.fillStyle = rGrad;
+    ctx.beginPath();
+    ctx.roundRect(feverBarX + 2, feverBarY + 2, Math.max(0, (feverBarW - 4) * feverRatio), feverBarH - 4, 9);
+    ctx.fill();
+  }
+
+  // FEVER Label
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 3;
+  const feverText = isFever ? `AURORA FEVER! ${feverTimer.toFixed(1)}s` : 'FEVER!!';
+  ctx.strokeText(feverText, 180, feverBarY + 15);
+  ctx.fillText(feverText, 180, feverBarY + 15);
+
+  // Mana Status Bar (y: 104..120)
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+  ctx.fillRect(40, 104, 280, 14);
+  ctx.fillStyle = '#0284C7';
+  ctx.fillRect(42, 106, (276 * mana) / maxMana, 10);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`MANA: ${Math.floor(mana)} / ${maxMana}`, 180, 114);
+}
+
+function renderBottomControls() {
+  // Bottom Frame Panel (y: 530..640)
+  const panelGrad = ctx.createLinearGradient(0, 530, 0, 640);
+  panelGrad.addColorStop(0, '#1E293B');
+  panelGrad.addColorStop(1, '#0F172A');
+  ctx.fillStyle = panelGrad;
+  ctx.fillRect(0, 530, 360, 110);
+
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 530);
+  ctx.lineTo(360, 530);
+  ctx.stroke();
+
+  // Summon Button Bar (y: 534..558)
+  const canSummon = mana >= 50;
+  ctx.fillStyle = canSummon ? '#0284C7' : '#334155';
+  ctx.strokeStyle = canSummon ? '#38BDF8' : '#64748B';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(60, 535, 240, 22, 11);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = canSummon ? '#FFFFFF' : '#94A3B8';
+  ctx.font = '900 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('🛡️ SUMMON KNIGHT (50 MANA)', 180, 550);
+
+  // Bottom 5 Buttons: PAUSE (0), BLIZZARD (1), HEAL WALL (2), METEOR (3), SHOP (4)
+  const btnY = 590;
+  const uiW = assetsLoaded && images.ui ? images.ui.width / 5 : 40;
+  const uiH = assetsLoaded && images.ui ? images.ui.height : 40;
+
+  // 1. Pause Button (Col 3 in ui.png)
+  renderUIButton(3, 30, btnY, 36, "PAUSE");
+
+  // 2. Booster 1: Blizzard (Col 0)
+  renderUIButton(0, 105, btnY, 48, "BLIZZARD", "60 Mana");
+
+  // 3. Booster 2: Heal Wall (Col 1)
+  renderUIButton(1, 180, btnY, 48, "HEAL WALL", "80 Mana");
+
+  // 4. Booster 3: Meteor Star (Col 2)
+  renderUIButton(2, 255, btnY, 48, "METEOR", "100 Mana");
+
+  // 5. Shop Button (Col 4)
+  renderUIButton(4, 330, btnY, 36, "SHOP");
+}
+
+function renderUIButton(colIndex, x, y, size, label, subLabel = "") {
+  ctx.save();
+  ctx.translate(x, y);
+
+  if (assetsLoaded && images.ui) {
+    const sw = images.ui.width / 5;
+    const sh = images.ui.height;
+    ctx.drawImage(images.ui, colIndex * sw, 0, sw, sh, -size / 2, -size / 2, size, size);
+  } else {
+    // Canvas Fallback
+    ctx.fillStyle = colIndex === 0 ? '#38BDF8' : colIndex === 1 ? '#22C55E' : colIndex === 2 ? '#FACC15' : '#64748B';
+    ctx.beginPath();
+    ctx.arc(0, 0, size / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Label text under button
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '900 9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, 0, size / 2 + 10);
+
+  if (subLabel) {
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '800 8px sans-serif';
+    ctx.fillText(subLabel, 0, size / 2 + 19);
+  }
+
+  ctx.restore();
+}
+
+// --- OVERLAY SCREENS ---
+function renderTitleOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  // Title Box
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(30, 140, 300, 360, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  // Crest / Icon
+  if (assetsLoaded && images.chars) {
+    const sw = images.chars.width / 2;
+    const sh = images.chars.height / 2;
+    ctx.drawImage(images.chars, sw, sh, sw, sh, 130, 160, 100, 100);
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('守れ！白銀の城ガード', 180, 290);
+
+  ctx.fillStyle = '#BAE6FD';
+  ctx.font = '900 12px sans-serif';
+  ctx.fillText('マージ進化 & 白銀オーロラFEVER TD', 180, 315);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '900 14px sans-serif';
+  ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 350);
+
+  // Start Button
+  ctx.fillStyle = '#0284C7';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(80, 390, 200, 50, 25);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 18px sans-serif';
+  ctx.fillText('TAP TO START', 180, 422);
+}
+
+function renderPauseOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(50, 220, 260, 200, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('PAUSED', 180, 270);
+
+  // Resume Button
+  ctx.fillStyle = '#0284C7';
+  ctx.beginPath();
+  ctx.roundRect(80, 310, 200, 44, 22);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 16px sans-serif';
+  ctx.fillText('RESUME', 180, 338);
+}
+
+function renderShopOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(30, 140, 300, 360, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '900 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('防衛ブースター SHOP', 180, 180);
+
+  // Item 1: Mana Regen Upgrade
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.roundRect(50, 210, 260, 60, 10);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('⚡ マナ回復速度 UP (+2/s)', 65, 235);
+  ctx.fillStyle = '#FACC15';
+  ctx.fillText('Cost: 150 Coins', 65, 255);
+
+  // Item 2: Castle Gate Reinforce
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.roundRect(50, 285, 260, 60, 10);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('🛡️ 城門耐久度 +1 HEAL', 65, 310);
+  ctx.fillStyle = '#FACC15';
+  ctx.fillText('Cost: 100 Coins', 65, 330);
+
+  // Close Button
+  ctx.fillStyle = '#E11D48';
+  ctx.beginPath();
+  ctx.roundRect(100, 420, 160, 44, 22);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CLOSE', 180, 448);
+}
+
+function renderGameOverOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(40, 180, 280, 280, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#EF4444';
+  ctx.font = '900 26px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('GAME OVER', 180, 230);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 14px sans-serif';
+  ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, 180, 275);
+  ctx.fillStyle = '#FACC15';
+  ctx.fillText(`BEST SCORE: ${highScore.toLocaleString()}`, 180, 305);
+
+  // Retry Button
+  ctx.fillStyle = '#0284C7';
+  ctx.beginPath();
+  ctx.roundRect(80, 360, 200, 48, 24);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 16px sans-serif';
+  ctx.fillText('TRY AGAIN', 180, 390);
+}
+
+function renderStageClearOverlay() {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(40, 150, 280, 340, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  // Emblem Graphic (Bottom-right quadrant in chars.png)
+  if (assetsLoaded && images.chars) {
+    const sw = images.chars.width / 2;
+    const sh = images.chars.height / 2;
+    ctx.drawImage(images.chars, sw, sh, sw, sh, 130, 175, 100, 100);
+  }
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '900 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('STAGE CLEAR!', 180, 300);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 14px sans-serif';
+  ctx.fillText(`SCORE: ${score.toLocaleString()}`, 180, 335);
+
+  // Next Stage Button
+  ctx.fillStyle = '#22C55E';
+  ctx.beginPath();
+  ctx.roundRect(80, 380, 200, 48, 24);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 16px sans-serif';
+  ctx.fillText('NEXT STAGE', 180, 410);
+}
+
+// --- TOUCH & MOUSE INPUT CONTROLLER ---
+function getCanvasCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: (clientX - rect.left) * (360 / rect.width),
+    y: (clientY - rect.top) * (640 / rect.height)
+  };
+}
+
+function handlePointerDown(e) {
+  sounds.init();
+  const pos = getCanvasCoords(e);
+
+  if (gameState === STATE.TITLE) {
+    // Start button (80, 390, 200, 50)
+    if (pos.x >= 80 && pos.x <= 280 && pos.y >= 390 && pos.y <= 440) {
+      sounds.play('click');
+      initStage(1);
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  if (gameState === STATE.PAUSED) {
+    // Resume button (80, 310, 200, 44)
+    if (pos.x >= 80 && pos.x <= 280 && pos.y >= 310 && pos.y <= 354) {
+      sounds.play('click');
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  if (gameState === STATE.SHOP) {
+    // Item 1 Upgrade Mana
+    if (pos.x >= 50 && pos.x <= 310 && pos.y >= 210 && pos.y <= 270) {
+      if (coins >= 150) {
+        coins -= 150;
+        manaRegenRate += 2;
+        sounds.play('heal');
+        addFloatingText("REGEN UPGRADED!", 180, 240, "#FACC15");
+      }
+    }
+    // Item 2 Heal Gate
+    if (pos.x >= 50 && pos.x <= 310 && pos.y >= 285 && pos.y <= 345) {
+      if (coins >= 100 && hearts < maxHearts) {
+        coins -= 100;
+        hearts++;
+        sounds.play('heal');
+        addFloatingText("HEALED GATE!", 180, 315, "#22C55E");
+      }
+    }
+    // Close button (100, 420, 160, 44)
+    if (pos.x >= 100 && pos.x <= 260 && pos.y >= 420 && pos.y <= 464) {
+      sounds.play('click');
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  if (gameState === STATE.GAME_OVER) {
+    // Retry button (80, 360, 200, 48)
+    if (pos.x >= 80 && pos.x <= 280 && pos.y >= 360 && pos.y <= 408) {
+      sounds.play('click');
+      initStage(1);
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  if (gameState === STATE.STAGE_CLEAR) {
+    // Next Stage button (80, 380, 200, 48)
+    if (pos.x >= 80 && pos.x <= 280 && pos.y >= 380 && pos.y <= 428) {
+      sounds.play('click');
+      initStage(stage + 1);
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  if (gameState === STATE.PLAYING) {
+    // 1. Check Bottom Buttons
+    // Pause Button (x: ~30, y: 590, r: 20)
+    if (Math.hypot(pos.x - 30, pos.y - 590) < 22) {
+      sounds.play('click');
+      gameState = STATE.PAUSED;
+      return;
+    }
+    // Shop Button (x: ~330, y: 590, r: 20)
+    if (Math.hypot(pos.x - 330, pos.y - 590) < 22) {
+      sounds.play('click');
+      gameState = STATE.SHOP;
+      return;
+    }
+
+    // Booster 1: Blizzard (x: 105, y: 590)
+    if (Math.hypot(pos.x - 105, pos.y - 590) < 26) {
+      triggerBlizzard();
+      return;
+    }
+    // Booster 2: Heal Wall (x: 180, y: 590)
+    if (Math.hypot(pos.x - 180, pos.y - 590) < 26) {
+      triggerHealWall();
+      return;
+    }
+    // Booster 3: Meteor Star (x: 255, y: 590)
+    if (Math.hypot(pos.x - 255, pos.y - 590) < 26) {
+      triggerMeteor();
+      return;
+    }
+
+    // Summon Bar (x: 60..300, y: 535..557)
+    if (pos.x >= 60 && pos.x <= 300 && pos.y >= 535 && pos.y <= 557) {
+      spawnUnit();
+      return;
+    }
+
+    // 2. Grid Interaction (Select / Drag unit or Spawn on empty cell)
+    const cellIdx = getGridCellIndexAt(pos.x, pos.y);
+    if (cellIdx !== -1) {
+      const u = gridUnits[cellIdx];
+      if (u) {
+        // Pick up unit for drag
+        dragIndex = cellIdx;
+        draggingUnit = u;
+        dragPos = { x: pos.x, y: pos.y };
+      } else {
+        // Tap empty grid cell to summon
+        spawnUnit();
+      }
+    }
+  }
+}
+
+function handlePointerMove(e) {
+  if (draggingUnit) {
+    const pos = getCanvasCoords(e);
+    dragPos = { x: pos.x, y: pos.y };
+  }
+}
+
+function handlePointerUp(e) {
+  if (draggingUnit && dragIndex !== -1) {
+    const pos = getCanvasCoords(e);
+    const targetIdx = getGridCellIndexAt(pos.x, pos.y);
+
+    if (targetIdx !== -1 && targetIdx !== dragIndex) {
+      const targetUnit = gridUnits[targetIdx];
+      if (!targetUnit) {
+        // Move unit
+        const row = Math.floor(targetIdx / GRID_COLS);
+        const col = targetIdx % GRID_COLS;
+        draggingUnit.row = row;
+        draggingUnit.col = col;
+        gridUnits[targetIdx] = draggingUnit;
+        gridUnits[dragIndex] = null;
+        sounds.play('click');
+      } else if (targetUnit.level === draggingUnit.level && targetUnit.level < 3) {
+        // MERGE EVOLUTION!
+        gridUnits[targetIdx] = null;
+        const newLevel = draggingUnit.level + 1;
+        const row = Math.floor(targetIdx / GRID_COLS);
+        const col = targetIdx % GRID_COLS;
+        gridUnits[targetIdx] = new Unit(row, col, newLevel);
+        gridUnits[dragIndex] = null;
+
+        score += 300;
+        const mPos = getGridPos(row, col);
+        addFloatingText("+300 MERGE!", mPos.x, mPos.y - 20, "#FACC15", 1.4);
+        for (let i = 0; i < 15; i++) addSparkle(mPos.x, mPos.y, '#FACC15');
+        sounds.play('merge');
+
+        // Increase Fever Gauge
+        if (!isFever) {
+          feverGauge = Math.min(100, feverGauge + 15);
+          if (feverGauge >= 100) {
+            isFever = true;
+            feverTimer = FEVER_DURATION;
+            sounds.play('fever');
+          }
+        }
+      }
+    }
+    draggingUnit = null;
+    dragIndex = -1;
+  }
+}
+
+canvas.addEventListener('mousedown', handlePointerDown);
+canvas.addEventListener('mousemove', handlePointerMove);
+window.addEventListener('mouseup', handlePointerUp);
+
+canvas.addEventListener('touchstart', (e) => { handlePointerDown(e); e.preventDefault(); }, { passive: false });
+canvas.addEventListener('touchmove', (e) => { handlePointerMove(e); e.preventDefault(); }, { passive: false });
+window.addEventListener('touchend', (e) => { handlePointerUp(e); });
+
+// --- MAIN LOOP ---
+function gameLoop(time) {
+  const dt = Math.min(0.1, (time - lastTime) / 1000);
+  lastTime = time;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// Start Loader & Engine
+loadAssets(() => {
+  initStage(1);
+  requestAnimationFrame(gameLoop);
+});
+</script>
+</body>
+</html>
