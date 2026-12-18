@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ふわっ！クランベリー・パンケーキ</title>
+    <style>
+        body { margin: 0; background: #222; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; }
+        canvas { background: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.5); image-rendering: pixelated; }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 360; canvas.height = 640;
+
+const assets = {
+    bg: new Image(),
+    chars: new Image(),
+    ui: new Image()
+};
+
+let loaded = 0;
+const total = 3;
+function checkLoad() { loaded++; if(loaded === total) requestAnimationFrame(gameLoop); }
+assets.bg.onload = checkLoad; assets.chars.onload = checkLoad; assets.ui.onload = checkLoad;
+assets.bg.src = './assets/bg.jpg';
+assets.chars.src = './assets/chars.png';
+assets.ui.src = './assets/ui.png';
+
+let score = 0, coins = 195, fever = 0, pancakeHeight = 0;
+let pancakes = [];
+
+function drawUI() {
+    // Ribbon
+    ctx.fillStyle = '#d32f2f';
+    ctx.fillRect(0, 0, 360, 80);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 20px Arial';
+    ctx.fillText(`STAGE 1`, 140, 30);
+    ctx.fillText(`SCORE ${score}`, 20, 60);
+    ctx.fillText(`Coins x${coins}`, 220, 60);
+
+    // Fever Gauge
+    ctx.fillStyle = '#333';
+    ctx.fillRect(50, 100, 260, 20);
+    ctx.fillStyle = `hsl(${fever * 1.2}, 100%, 50%)`;
+    ctx.fillRect(50, 100, fever * 2.6, 20);
+
+    // Bottom UI
+    const btnW = 360 / 5;
+    for(let i=0; i<5; i++) {
+        ctx.drawImage(assets.ui, i * (assets.ui.width/5), 0, assets.ui.width/5, assets.ui.height, i * btnW, 560, btnW, 80);
+    }
+}
+
+function update() {
+    fever = (fever + 0.1) % 100;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, 360, 640);
+    if(assets.bg.complete) ctx.drawImage(assets.bg, 0, 0, 360, 640);
+    
+    // Draw Hero (Bottom Left of chars.png)
+    if(assets.chars.complete) {
+        const sw = assets.chars.width/2, sh = assets.chars.height/2;
+        ctx.drawImage(assets.chars, 0, 0, sw, sh, 20, 450, 120, 120);
+    }
+
+    drawUI();
+}
+
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+// Fallback for loading
+ctx.fillStyle = '#ffccbc';
+ctx.fillRect(0,0,360,640);
+ctx.fillStyle = '#000';
+ctx.fillText("Loading Assets...", 120, 320);
+
+window.addEventListener('touchstart', (e) => {
+    score += 100;
+    fever = Math.min(100, fever + 5);
+});
+</script>
+</body>
+</html>
