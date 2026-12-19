@@ -1,0 +1,1574 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>マシマシ！二郎コール大将</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #1a0f0a;
+    font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial Rounded MT Bold', sans-serif;
+    touch-action: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #game-container {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    max-width: 480px;
+    max-height: 853px;
+    aspect-ratio: 9 / 16;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    box-shadow: 0 0 35px rgba(0,0,0,0.85);
+    background: #000;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // --- AUDIO SYSTEM (Web Audio API) ---
+  const AudioSys = {
+    ctx: null,
+    muted: false,
+    init() {
+      if (!this.ctx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioContext();
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+    playTone(freq, type, duration, gainVal = 0.2, pitchDecay = true) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        if (pitchDecay) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.4), this.ctx.currentTime + duration);
+        }
+        gain.gain.setValueAtTime(gainVal, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+      } catch (e) {}
+    },
+    topping() {
+      this.playTone(340 + Math.random() * 120, 'triangle', 0.12, 0.28, false);
+    },
+    whoosh() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const bufferSize = this.ctx.sampleRate * 0.18;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const output = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          output[i] = Math.random() * 2 - 1;
+        }
+        const whiteNoise = this.ctx.createBufferSource();
+        whiteNoise.buffer = buffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(700, this.ctx.currentTime);
+        filter.frequency.exponentialRampToValueAtTime(220, this.ctx.currentTime + 0.18);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.18);
+        whiteNoise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        whiteNoise.start();
+      } catch (e) {}
+    },
+    serve() {
+      if (!this.ctx || this.muted) return;
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((freq, i) => {
+        setTimeout(() => {
+          this.playTone(freq, 'sine', 0.25, 0.22, false);
+        }, i * 65);
+      });
+    },
+    fever() {
+      if (!this.ctx || this.muted) return;
+      const notes = [440, 554, 659, 880, 1108];
+      notes.forEach((n, idx) => {
+        setTimeout(() => this.playTone(n, 'triangle', 0.35, 0.25, false), idx * 80);
+      });
+    },
+    miss() {
+      this.playTone(180, 'sawtooth', 0.3, 0.25, true);
+    },
+    booster() {
+      this.playTone(880, 'sine', 0.15, 0.2, false);
+      setTimeout(() => this.playTone(1320, 'sine', 0.25, 0.25, false), 100);
+    },
+    clear() {
+      const melody = [523, 659, 783, 1046, 783, 1046, 1318];
+      melody.forEach((m, idx) => setTimeout(() => this.playTone(m, 'sine', 0.25, 0.25, false), idx * 110));
+    },
+    gameover() {
+      const tones = [400, 340, 290, 220];
+      tones.forEach((t, idx) => setTimeout(() => this.playTone(t, 'sawtooth', 0.35, 0.25, true), idx * 140));
+    }
+  };
+
+  // --- SPRITE LOADER & CHROMA KEY BFS FLOOD FILL ---
+  function loadProcessedSprite(url, isChroma = false) {
+    const obj = { img: new Image(), canvas: null, ready: false };
+    obj.img.crossOrigin = 'anonymous';
+    obj.img.src = url;
+    obj.img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = obj.img.width;
+      c.height = obj.img.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(obj.img, 0, 0);
+
+      if (isChroma) {
+        try {
+          const imgData = ctx.getImageData(0, 0, c.width, c.height);
+          const data = imgData.data;
+          const w = c.width;
+          const h = c.height;
+
+          // Check corner pixel
+          const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
+          if (a0 > 10) {
+            // BFS flood fill from 4 corners and borders
+            const visited = new Uint8Array(w * h);
+            const queue = [];
+
+            function pushCoord(x, y) {
+              const idx = y * w + x;
+              if (!visited[idx]) {
+                visited[idx] = 1;
+                queue.push(idx);
+              }
+            }
+
+            for (let x = 0; x < w; x++) { pushCoord(x, 0); pushCoord(x, h - 1); }
+            for (let y = 0; y < h; y++) { pushCoord(0, y); pushCoord(w - 1, y); }
+
+            let head = 0;
+            while (head < queue.length) {
+              const curr = queue[head++];
+              const cx = curr % w;
+              const cy = Math.floor(curr / w);
+              const pIdx = curr * 4;
+
+              const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2];
+              const dist = Math.sqrt((r - r0) ** 2 + (g - g0) ** 2 + (b - b0) ** 2);
+
+              if (dist < 68) {
+                // Feather edge transparency
+                if (dist > 45) {
+                  const factor = (dist - 45) / 23;
+                  data[pIdx + 3] = Math.min(data[pIdx + 3], Math.floor(255 * factor));
+                } else {
+                  data[pIdx + 3] = 0;
+                }
+
+                // Check 4 neighbours
+                if (cx > 0) pushCoord(cx - 1, cy);
+                if (cx < w - 1) pushCoord(cx + 1, cy);
+                if (cy > 0) pushCoord(cx, cy - 1);
+                if (cy < h - 1) pushCoord(cx, cy + 1);
+              }
+            }
+            ctx.putImageData(imgData, 0, 0);
+          }
+        } catch (e) {
+          console.warn("Chroma-key fallback triggered:", e);
+        }
+      }
+      obj.canvas = c;
+      obj.ready = true;
+    };
+    return obj;
+  }
+
+  const Assets = {
+    bg: loadProcessedSprite('./assets/bg.jpg', false),
+    chars: loadProcessedSprite('./assets/chars.png', true),
+    ui: loadProcessedSprite('./assets/ui.png', true)
+  };
+
+  // --- TOPPING TYPES & VOCABULARY ---
+  const TOPPINGS = [
+    { id: 'yasai', label: 'ヤサイ', icon: '🥬', sub: 'もやし野菜', color: '#84CC16', border: '#4d7c0f' },
+    { id: 'ninniku', label: 'ニンニク', icon: '🧄', sub: '刻みニンニク', color: '#fef08a', border: '#ca8a04' },
+    { id: 'abura', label: 'アブラ', icon: '🧈', sub: '味付け背脂', color: '#f59e0b', border: '#b45309' },
+    { id: 'karame', label: 'カラメ', icon: '🍶', sub: '特製醤油ダレ', color: '#ef4444', border: '#b91c1c' }
+  ];
+
+  // --- GAME STATE VARIABLES ---
+  const STATE = {
+    TITLE: 0,
+    PLAYING: 1,
+    PAUSED: 2,
+    SHOP: 3,
+    STAGE_CLEAR: 4,
+    GAME_OVER: 5
+  };
+
+  let gameState = STATE.TITLE;
+  let stage = 1;
+  let score = 0;
+  let coins = 260;
+  let hearts = 3;
+  let combo = 0;
+  let bowlsServed = 0;
+  let stageTargetBowls = 8;
+  let stageTimeLeft = 60;
+  let highScore = parseInt(localStorage.getItem('jiro_high_score') || '38400', 10);
+
+  // Boosters active timers & costs
+  const BoosterCosts = { slow: 50, hint: 30, zenmashi: 100 };
+  let slowTimer = 0;
+  let hintTimer = 0;
+
+  // FEVER Gauge (0 to 100)
+  let feverGauge = 35;
+  let feverTimer = 0;
+  const FEVER_MAX_TIME = 10;
+
+  // Animated Entities
+  let currentOrder = [];      // Array of topping ids required
+  let currentProgress = [];   // Array of topping ids added so far
+  let customer = {
+    x: 235,
+    y: 220,
+    w: 95,
+    h: 110,
+    maxWait: 9.0,
+    wait: 9.0,
+    mood: 'normal', // normal, happy, angry
+    bounce: 0,
+    type: 0 // customer visual variant
+  };
+
+  let particles = [];
+  let floatTexts = [];
+  let animTimer = 0;
+  let chefAnim = 0;
+  let bowlSquash = 1;
+
+  // --- CANVAS & SCALING SETUP ---
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const LOGICAL_WIDTH = 360;
+  const LOGICAL_HEIGHT = 640;
+
+  function resizeCanvas() {
+    const container = document.getElementById('game-container');
+    const rect = container.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = LOGICAL_WIDTH * dpr;
+    canvas.height = LOGICAL_HEIGHT * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // --- ORDER GENERATOR ---
+  function generateOrder() {
+    const count = stage === 1 ? Math.floor(Math.random() * 2) + 2 :
+                  stage === 2 ? Math.floor(Math.random() * 2) + 3 :
+                  4;
+    const pool = ['yasai', 'ninniku', 'abura', 'karame'];
+    const chosen = [];
+
+    // Stage 2+ might double a topping ("Mashi-Mashi")
+    for (let i = 0; i < count; i++) {
+      if (stage >= 2 && Math.random() < 0.4 && chosen.length > 0) {
+        chosen.push(chosen[chosen.length - 1]);
+      } else {
+        const remaining = pool.filter(p => chosen.indexOf(p) === -1);
+        if (remaining.length > 0) {
+          chosen.push(remaining[Math.floor(Math.random() * remaining.length)]);
+        } else {
+          chosen.push(pool[Math.floor(Math.random() * pool.length)]);
+        }
+      }
+    }
+
+    currentOrder = chosen;
+    currentProgress = [];
+
+    const baseWait = stage === 1 ? 9.5 : stage === 2 ? 8.5 : 7.0;
+    customer.maxWait = baseWait;
+    customer.wait = baseWait;
+    customer.mood = 'normal';
+    customer.type = Math.floor(Math.random() * 3);
+  }
+
+  // --- RESET & STAGE PROGRESSION ---
+  function startStage(stg) {
+    stage = stg;
+    stageTargetBowls = stage === 1 ? 8 : stage === 2 ? 12 : 16;
+    stageTimeLeft = stage === 1 ? 60 : stage === 2 ? 70 : 80;
+    bowlsServed = 0;
+    generateOrder();
+    gameState = STATE.PLAYING;
+  }
+
+  function restartGame() {
+    score = 0;
+    hearts = 3;
+    combo = 0;
+    feverGauge = 20;
+    feverTimer = 0;
+    slowTimer = 0;
+    hintTimer = 0;
+    startStage(1);
+  }
+
+  // --- POPUP FLOAT TEXT EFFECT ---
+  function addFloatText(text, x, y, color = '#FDE047', size = 20, bold = true) {
+    floatTexts.push({
+      text, x, y,
+      alpha: 1.0,
+      vy: -1.6,
+      color,
+      size,
+      bold,
+      life: 55
+    });
+  }
+
+  // --- PARTICLE EMITTER ---
+  function addParticles(x, y, count = 12, type = 'star') {
+    const colors = ['#fde047', '#fb923c', '#ef4444', '#38bdf8', '#4ade80', '#ffffff'];
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = Math.random() * 4.5 + 1.5;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1.2,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        size: Math.random() * 5 + 3,
+        alpha: 1.0,
+        decay: Math.random() * 0.02 + 0.02,
+        type
+      });
+    }
+  }
+
+  function addSteam(x, y) {
+    particles.push({
+      x: x + (Math.random() * 20 - 10),
+      y: y + (Math.random() * 10 - 5),
+      vx: (Math.random() - 0.5) * 0.8,
+      vy: -Math.random() * 1.5 - 1.0,
+      size: Math.random() * 10 + 8,
+      alpha: 0.55,
+      decay: 0.015,
+      type: 'steam'
+    });
+  }
+
+  // --- SUBMIT COMPLETED BOWL ---
+  function finishBowl(isPerfect = true) {
+    AudioSys.serve();
+    bowlSquash = 1.35;
+    chefAnim = 1.0;
+    bowlsServed++;
+
+    // Multiplier calculation
+    const mult = combo >= 8 ? 3.0 : combo >= 5 ? 2.0 : combo >= 2 ? 1.5 : 1.0;
+    const feverMult = feverTimer > 0 ? 3.0 : 1.0;
+    const pts = Math.round(300 * mult * feverMult);
+    const coinGained = Math.round(15 * mult);
+
+    score += pts;
+    coins += coinGained;
+    combo++;
+
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem('jiro_high_score', highScore.toString());
+    }
+
+    addFloatText(`+${pts} PERFECT!`, 180, 310, '#fde047', 24);
+    if (mult > 1.0) {
+      addFloatText(`${mult}x COMBO!`, 180, 275, '#fb923c', 16);
+    }
+    addParticles(180, 370, 22, 'confetti');
+
+    // Increase fever bar
+    if (feverTimer <= 0) {
+      feverGauge = Math.min(100, feverGauge + 20);
+      if (feverGauge >= 100) {
+        feverGauge = 100;
+        feverTimer = FEVER_MAX_TIME;
+        AudioSys.fever();
+        addFloatText("🔥 ALL MASHI FEVER!! 🔥", 180, 150, '#ff007f', 22);
+      }
+    }
+
+    // Check Stage Goal
+    if (bowlsServed >= stageTargetBowls) {
+      setTimeout(() => {
+        AudioSys.clear();
+        gameState = STATE.STAGE_CLEAR;
+      }, 650);
+      return;
+    }
+
+    // Animate Next Order
+    customer.bounce = 1.0;
+    setTimeout(() => {
+      generateOrder();
+    }, 400);
+  }
+
+  // --- HANDLE TOPPING TAP ---
+  function onToppingTapped(toppingId) {
+    AudioSys.topping();
+    bowlSquash = 1.18;
+
+    // FEVER Mode: Auto-satisfies next needed topping
+    if (feverTimer > 0) {
+      const neededIndex = currentProgress.length;
+      if (neededIndex < currentOrder.length) {
+        currentProgress.push(currentOrder[neededIndex]);
+        addParticles(180, 380, 6, 'star');
+        addFloatText("GOLD MASHI!", 180, 340, '#ffd700', 16);
+      }
+      if (currentProgress.length >= currentOrder.length) {
+        finishBowl(true);
+      }
+      return;
+    }
+
+    // Normal Checking: next in order or contains valid check
+    const nextNeeded = currentOrder[currentProgress.length];
+    if (toppingId === nextNeeded) {
+      currentProgress.push(toppingId);
+      addParticles(180, 390, 8, 'star');
+
+      if (currentProgress.length >= currentOrder.length) {
+        finishBowl(true);
+      }
+    } else {
+      // Missed Call / Penalty
+      AudioSys.miss();
+      combo = 0;
+      addFloatText("MISS...", 180, 340, '#f87171', 18);
+      // Soft reset of progress on miss to teach accuracy
+      if (currentProgress.length > 0) {
+        currentProgress.pop();
+      }
+    }
+  }
+
+  // --- BOOSTER ACTIONS ---
+  function triggerBooster(type) {
+    if (gameState !== STATE.PLAYING) return;
+    const cost = BoosterCosts[type];
+    if (coins < cost) {
+      AudioSys.miss();
+      addFloatText("COIN 不足!", 180, 500, '#ef4444', 18);
+      return;
+    }
+    coins -= cost;
+    AudioSys.booster();
+
+    if (type === 'slow') {
+      slowTimer = 5.0;
+      addFloatText("❄️ SLOW TIME! ❄️", 180, 480, '#38bdf8', 20);
+      addParticles(76, 570, 16, 'star');
+    } else if (type === 'hint') {
+      hintTimer = 5.0;
+      addFloatText("📢 HINT ACTIVE!", 180, 480, '#4ade80', 20);
+      addParticles(180, 570, 16, 'star');
+    } else if (type === 'zenmashi') {
+      currentProgress = [...currentOrder];
+      addFloatText("🍜 ZEN MASHI!! 🍜", 180, 480, '#fde047', 22);
+      addParticles(284, 570, 25, 'confetti');
+      finishBowl(true);
+    }
+  }
+
+  // --- DRAWING HELPERS ---
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function strokeAndFillText(ctx, text, x, y, fillColor, strokeColor = '#000', lineWidth = 3.5) {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = strokeColor;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  // --- DRAW BACKGROUND ---
+  function renderBackground() {
+    if (Assets.bg.ready && Assets.bg.canvas) {
+      ctx.drawImage(Assets.bg.canvas, 0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    } else {
+      // Fallback Vector Kitchen
+      const grad = ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+      grad.addColorStop(0, '#FEF3C7');
+      grad.addColorStop(0.65, '#FDE68A');
+      grad.addColorStop(0.66, '#EA580C');
+      grad.addColorStop(1, '#9A3412');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      // Red Noren at top
+      ctx.fillStyle = '#DC2626';
+      ctx.fillRect(0, 10, LOGICAL_WIDTH, 44);
+    }
+  }
+
+  // --- DRAW SPRITES FROM 2x2 CHARS SHEET ---
+  function drawSprite(quadrant, dx, dy, dw, dh) {
+    // Quadrant: 0: Taisho (TL), 1: Ramen Bowl (TR), 2: Ingredients (BL), 3: Trophy (BR)
+    if (Assets.chars.ready && Assets.chars.canvas) {
+      const sw = Assets.chars.canvas.width / 2;
+      const sh = Assets.chars.canvas.height / 2;
+      const sx = (quadrant % 2) * sw;
+      const sy = Math.floor(quadrant / 2) * sh;
+      ctx.drawImage(Assets.chars.canvas, sx, sy, sw, sh, dx, dy, dw, dh);
+    } else {
+      // Vector fallback
+      ctx.save();
+      if (quadrant === 0) { // Chef
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath();
+        ctx.arc(dx + dw / 2, dy + dh / 2, dw * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (quadrant === 1) { // Bowl
+        ctx.fillStyle = '#B91C1C';
+        ctx.beginPath();
+        ctx.arc(dx + dw / 2, dy + dh / 2, dw * 0.45, 0, Math.PI);
+        ctx.fill();
+      } else if (quadrant === 2) { // Ingredients
+        ctx.fillStyle = '#84CC16';
+        ctx.fillRect(dx + 10, dy + 10, dw - 20, dh - 20);
+      } else if (quadrant === 3) { // Trophy
+        ctx.fillStyle = '#FBBF24';
+        ctx.fillRect(dx + 15, dy + 10, dw - 30, dh - 20);
+      }
+      ctx.restore();
+    }
+  }
+
+  // --- DRAW UI BUTTON SPRITES (5 horizontal columns) ---
+  function drawUiButton(index, dx, dy, dw, dh) {
+    if (Assets.ui.ready && Assets.ui.canvas) {
+      const sw = Assets.ui.canvas.width / 5;
+      const sh = Assets.ui.canvas.height;
+      const sx = index * sw;
+      ctx.drawImage(Assets.ui.canvas, sx, 0, sw, sh, dx, dy, dw, dh);
+    } else {
+      // Vector fallback
+      ctx.save();
+      ctx.fillStyle = ['#38bdf8', '#4ade80', '#fbbf24', '#64748b', '#f43f5e'][index] || '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(dx + dw / 2, dy + dh / 2, dw / 2 - 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- DRAW TOP HUD ---
+  function renderHUD() {
+    // 1. Ribbon Banner (y: 10 ~ 58)
+    ctx.save();
+    // Ribbon shadow & main body
+    ctx.fillStyle = '#991b1b';
+    drawRoundedRect(ctx, 10, 12, 340, 48, 12);
+    ctx.fill();
+
+    const ribGrad = ctx.createLinearGradient(0, 12, 0, 56);
+    ribGrad.addColorStop(0, '#dc2626');
+    ribGrad.addColorStop(0.5, '#b91c1c');
+    ribGrad.addColorStop(1, '#991b1b');
+    ctx.fillStyle = ribGrad;
+    drawRoundedRect(ctx, 12, 10, 336, 46, 10);
+    ctx.fill();
+
+    // Gold borders
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Stage Shield (Left)
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.roundRect(18, 6, 68, 54, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#fffbeb';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('STAGE', 52, 22);
+    ctx.font = '900 24px sans-serif';
+    strokeAndFillText(ctx, stage.toString(), 52, 48, '#ffffff', '#78350f', 2.5);
+
+    // Center Score
+    ctx.font = '900 11px sans-serif';
+    ctx.fillStyle = '#fed7aa';
+    ctx.fillText('SCORE', 170, 24);
+    ctx.font = '900 20px sans-serif';
+    strokeAndFillText(ctx, `⭐ ${score.toLocaleString()}`, 170, 46, '#ffffff', '#450a0a', 3);
+
+    // Right Coins
+    ctx.font = '900 11px sans-serif';
+    ctx.fillStyle = '#fed7aa';
+    ctx.textAlign = 'right';
+    ctx.fillText('Coins', 334, 23);
+    ctx.font = '900 17px sans-serif';
+    strokeAndFillText(ctx, `💰 x${coins}`, 334, 45, '#fef08a', '#450a0a', 2.5);
+    ctx.restore();
+
+    // 2. ORDER SPEECH BUBBLE (y: 62 ~ 108)
+    ctx.save();
+    drawRoundedRect(ctx, 35, 62, 290, 44, 12);
+    ctx.fillStyle = '#fffbeb';
+    ctx.fill();
+    ctx.strokeStyle = '#b45309';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Bubble pointer down
+    ctx.fillStyle = '#fffbeb';
+    ctx.beginPath();
+    ctx.moveTo(250, 106);
+    ctx.lineTo(262, 115);
+    ctx.lineTo(270, 106);
+    ctx.fill();
+    ctx.stroke();
+
+    // Order Title Tab
+    ctx.fillStyle = '#78350f';
+    ctx.font = '900 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('ORDER', 180, 74);
+
+    // Order Checklist Icons
+    const totalOrderItems = currentOrder.length;
+    const startX = 180 - (totalOrderItems * 56) / 2 + 28;
+    currentOrder.forEach((itemKey, idx) => {
+      const topInfo = TOPPINGS.find(t => t.id === itemKey) || TOPPINGS[0];
+      const isChecked = idx < currentProgress.length;
+      const ix = startX + idx * 56;
+      const iy = 91;
+
+      // Checkbox
+      ctx.fillStyle = isChecked ? '#22c55e' : '#e2e8f0';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(ix - 24, iy - 10, 12, 12);
+      ctx.strokeRect(ix - 24, iy - 10, 12, 12);
+
+      if (isChecked) {
+        ctx.fillStyle = '#fff';
+        ctx.font = '900 10px sans-serif';
+        ctx.fillText('✓', ix - 18, iy);
+      }
+
+      // Topping Mini Icon & Name
+      ctx.font = '16px sans-serif';
+      ctx.fillText(topInfo.icon, ix - 3, iy + 1);
+      ctx.font = '900 9px sans-serif';
+      ctx.fillStyle = '#1e293b';
+      ctx.fillText(topInfo.label, ix + 15, iy);
+    });
+    ctx.restore();
+
+    // 3. WINGED FEVER GAUGE (y: 112 ~ 136)
+    ctx.save();
+    const feverPct = feverTimer > 0 ? (feverTimer / FEVER_MAX_TIME) : (feverGauge / 100);
+    const fx = 48, fy = 114, fw = 264, fh = 18;
+
+    // Wings
+    ctx.fillStyle = '#e0f2fe';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    // Left Wing
+    ctx.beginPath();
+    ctx.ellipse(fx - 10, fy + 9, 14, 8, -Math.PI / 6, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    // Right Wing
+    ctx.beginPath();
+    ctx.ellipse(fx + fw + 10, fy + 9, 14, 8, Math.PI / 6, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Gauge container
+    drawRoundedRect(ctx, fx, fy, fw, fh, 9);
+    ctx.fillStyle = '#1e1b4b';
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Rainbow fill
+    if (feverPct > 0) {
+      ctx.save();
+      ctx.beginPath();
+      drawRoundedRect(ctx, fx + 2, fy + 2, Math.max(8, (fw - 4) * feverPct), fh - 4, 7);
+      ctx.clip();
+
+      const rainbow = ctx.createLinearGradient(fx, 0, fx + fw, 0);
+      rainbow.addColorStop(0, '#f43f5e');
+      rainbow.addColorStop(0.25, '#fb923c');
+      rainbow.addColorStop(0.5, '#facc15');
+      rainbow.addColorStop(0.75, '#4ade80');
+      rainbow.addColorStop(1, '#38bdf8');
+      ctx.fillStyle = rainbow;
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.restore();
+    }
+
+    // FEVER Text Banner
+    ctx.font = '900 13px sans-serif';
+    ctx.textAlign = 'center';
+    const feverText = feverTimer > 0 ? `🔥 FEVER!! ${(feverTimer).toFixed(1)}s 🔥` : 'FEVER!!';
+    strokeAndFillText(ctx, feverText, 180, fy + 14, '#ffffff', '#1e1b4b', 3);
+
+    // Hearts & Time remaining (y: 138)
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'left';
+    let heartStr = '';
+    for (let h = 0; h < 3; h++) {
+      heartStr += h < hearts ? '❤️' : '🤍';
+    }
+    ctx.fillText(heartStr, 16, 148);
+
+    ctx.textAlign = 'right';
+    ctx.font = '900 12px sans-serif';
+    ctx.fillStyle = stageTimeLeft < 15 ? '#ef4444' : '#ffffff';
+    ctx.fillText(`⏳ 残り: ${Math.ceil(stageTimeLeft)}s`, 345, 147);
+    ctx.restore();
+  }
+
+  // --- RENDER CUSTOMER (WAITING PATRON) ---
+  function renderCustomer() {
+    ctx.save();
+    const cx = customer.x;
+    const cy = customer.y + Math.sin(animTimer * 5) * 2 - (customer.bounce * 12);
+    const cw = customer.w;
+    const ch = customer.h;
+
+    // Customer head & body (Cute anime casual eater)
+    ctx.save();
+    ctx.translate(cx + cw / 2, cy + ch / 2);
+
+    // Face shadow
+    ctx.fillStyle = '#fed7aa';
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 26, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hair
+    ctx.fillStyle = customer.type === 0 ? '#451a03' : customer.type === 1 ? '#172554' : '#713f12';
+    ctx.beginPath();
+    ctx.arc(0, -14, 27, Math.PI, Math.PI * 2);
+    ctx.lineTo(26, -4);
+    ctx.lineTo(-26, -4);
+    ctx.fill();
+
+    // Eyes
+    ctx.fillStyle = '#0f172a';
+    if (customer.mood === 'happy' || combo >= 3) {
+      // Sparkling / smiling eyes ^^
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(-11, -8, 6, Math.PI, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(11, -8, 6, Math.PI, 0);
+      ctx.stroke();
+      // Cheeks
+      ctx.fillStyle = '#f87171';
+      ctx.beginPath(); ctx.arc(-16, -2, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(16, -2, 4, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(-10, -7, 4, 0, Math.PI * 2);
+      ctx.arc(10, -7, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Mouth
+    ctx.beginPath();
+    ctx.arc(0, 4, customer.mood === 'happy' ? 7 : 3, 0, Math.PI);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fill();
+
+    // Shirt / body
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.roundRect(-24, 18, 48, 30, 8);
+    ctx.fill();
+
+    // Customer hands on counter waiting
+    ctx.fillStyle = '#fed7aa';
+    ctx.beginPath();
+    ctx.arc(-18, 16, 7, 0, Math.PI * 2);
+    ctx.arc(18, 16, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Customer Wait Timer Meter Bar
+    const waitRatio = Math.max(0, customer.wait / customer.maxWait);
+    const barW = 75;
+    const barH = 7;
+    const bx = cx + (cw - barW) / 2;
+    const by = cy - 14;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    drawRoundedRect(ctx, bx - 1, by - 1, barW + 2, barH + 2, 4);
+    ctx.fill();
+
+    ctx.fillStyle = waitRatio > 0.5 ? '#22c55e' : waitRatio > 0.25 ? '#eab308' : '#ef4444';
+    drawRoundedRect(ctx, bx, by, Math.max(4, barW * waitRatio), barH, 3);
+    ctx.fill();
+
+    // Waiting icon / emoji
+    ctx.font = '12px sans-serif';
+    ctx.fillText(waitRatio < 0.3 ? '💦' : '💬', bx + barW + 3, by + 7);
+
+    ctx.restore();
+  }
+
+  // --- RENDER CHEF (RAMEN TAISHO) & BOWL & INGREDIENTS ---
+  function renderPlayArea() {
+    // 1. Chef / Taisho (Quadrant 0, x: 20 ~ 135, y: 240 ~ 385)
+    ctx.save();
+    const chefBounce = Math.sin(animTimer * 6) * 3 - (chefAnim * 8);
+    ctx.translate(68, 310 + chefBounce);
+    drawSprite(0, -56, -65, 115, 125);
+    ctx.restore();
+
+    // 2. Ingredients Pile & Steaming Particles (Quadrant 2)
+    if (currentProgress.length > 0) {
+      ctx.save();
+      const ingW = 120 + currentProgress.length * 8;
+      const ingH = 80 + currentProgress.length * 5;
+      ctx.translate(180, 370 - currentProgress.length * 3);
+      drawSprite(2, -ingW / 2, -ingH / 2, ingW, ingH);
+      ctx.restore();
+    }
+
+    // 3. Central Ramen Bowl (Quadrant 1, x: 100 ~ 260, y: 310 ~ 455)
+    ctx.save();
+    ctx.translate(180, 400);
+    ctx.scale(bowlSquash, 2 - bowlSquash);
+    drawSprite(1, -95, -75, 190, 150);
+    ctx.restore();
+
+    // Steam generation
+    if (Math.random() < 0.25) {
+      addSteam(180, 360);
+    }
+  }
+
+  // --- RENDER 4 TOPPING ACTION BUTTONS ---
+  function renderToppingButtons() {
+    const btnW = 76;
+    const btnH = 50;
+    const startY = 468;
+    const spacing = 88;
+    const startX = 18;
+
+    TOPPINGS.forEach((t, i) => {
+      const bx = startX + i * spacing;
+      const by = startY;
+
+      // Check if this button is the Hint target
+      const isNextHint = hintTimer > 0 && currentOrder[currentProgress.length] === t.id;
+
+      ctx.save();
+      // Drop Shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      drawRoundedRect(ctx, bx + 1, by + 3, btnW, btnH, 10);
+      ctx.fill();
+
+      // Button Body
+      const bgGrad = ctx.createLinearGradient(0, by, 0, by + btnH);
+      if (isNextHint) {
+        bgGrad.addColorStop(0, '#fef08a');
+        bgGrad.addColorStop(1, '#eab308');
+      } else {
+        bgGrad.addColorStop(0, '#ffffff');
+        bgGrad.addColorStop(0.3, t.color);
+        bgGrad.addColorStop(1, t.border);
+      }
+
+      ctx.fillStyle = bgGrad;
+      drawRoundedRect(ctx, bx, by, btnW, btnH, 10);
+      ctx.fill();
+
+      // Gold / Highlight Border
+      ctx.lineWidth = isNextHint ? 3.5 : 2;
+      ctx.strokeStyle = isNextHint ? '#ffffff' : '#fef3c7';
+      ctx.stroke();
+
+      // Hint pulse glow
+      if (isNextHint) {
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx - 2, by - 2, btnW + 4, btnH + 4);
+      }
+
+      // Icon & Label
+      ctx.font = '20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(t.icon, bx + btnW / 2, by + 23);
+
+      ctx.font = '900 13px sans-serif';
+      strokeAndFillText(ctx, t.label, bx + btnW / 2, by + 42, '#ffffff', '#0f172a', 2.8);
+
+      ctx.restore();
+    });
+  }
+
+  // --- RENDER BOTTOM CONTROL PANEL & 3 BOOSTER BUTTONS ---
+  function renderBottomPanel() {
+    const panelY = 530;
+    const panelH = 110;
+
+    ctx.save();
+    // 1. Dark Blue Panel Background with Gold Trim
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, panelY, LOGICAL_WIDTH, panelH);
+
+    const grad = ctx.createLinearGradient(0, panelY, 0, panelY + panelH);
+    grad.addColorStop(0, '#1e293b');
+    grad.addColorStop(1, '#090d16');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, panelY + 2, LOGICAL_WIDTH, panelH - 2);
+
+    // Golden Top Border line & decorative pattern
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, panelY + 2);
+    ctx.lineTo(LOGICAL_WIDTH, panelY + 2);
+    ctx.stroke();
+
+    // 2. Pause & Shop corner buttons (ui.png index 3 and 4)
+    // Left: PAUSE (index 3)
+    drawUiButton(3, 10, 565, 42, 42);
+    ctx.font = '900 9px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, 'PAUSE', 31, 622, '#ffffff', '#000', 2);
+
+    // Right: SHOP (index 4)
+    drawUiButton(4, 308, 565, 42, 42);
+    strokeAndFillText(ctx, 'SHOP', 329, 622, '#ffffff', '#000', 2);
+
+    // 3. Central 3 Big Booster Round Buttons (index 0: SLOW, 1: HINT, 2: ZEN MASHI)
+    const boosterConfigs = [
+      { name: 'SLOW', index: 0, x: 74, y: 540, cost: BoosterCosts.slow, active: slowTimer > 0 },
+      { name: 'HINT', index: 1, x: 148, y: 540, cost: BoosterCosts.hint, active: hintTimer > 0 },
+      { name: 'ZEN MASHI', index: 2, x: 222, y: 540, cost: BoosterCosts.zenmashi, active: false }
+    ];
+
+    boosterConfigs.forEach(b => {
+      const size = 64;
+      ctx.save();
+
+      // Active aura if currently triggered
+      if (b.active) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+        ctx.beginPath();
+        ctx.arc(b.x + size / 2, b.y + size / 2, size / 2 + 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Draw Booster Button slice from ui.png
+      drawUiButton(b.index, b.x, b.y, size, size);
+
+      // Label below icon
+      ctx.font = '900 10px sans-serif';
+      ctx.textAlign = 'center';
+      strokeAndFillText(ctx, b.name, b.x + size / 2, b.y + size + 11, '#ffffff', '#0f172a', 2.5);
+
+      // Cost badge
+      ctx.fillStyle = coins >= b.cost ? '#fde047' : '#f87171';
+      ctx.font = '900 9px sans-serif';
+      ctx.fillText(`💰${b.cost}`, b.x + size / 2, b.y + size + 22);
+
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // --- RENDER PARTICLES & FLOATING TEXTS ---
+  function renderEffects(dt) {
+    // Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.alpha -= p.decay;
+
+      if (p.type === 'steam') {
+        p.size += 0.12;
+      }
+
+      if (p.alpha <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.alpha);
+      if (p.type === 'steam') {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.type === 'confetti') {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, p.size, p.size * 1.5);
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Floating text
+    for (let i = floatTexts.length - 1; i >= 0; i--) {
+      const ft = floatTexts[i];
+      ft.y += ft.vy;
+      ft.life--;
+      ft.alpha = Math.max(0, ft.life / 55);
+
+      if (ft.life <= 0) {
+        floatTexts.splice(i, 1);
+        continue;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = ft.alpha;
+      ctx.font = `900 ${ft.size}px sans-serif`;
+      ctx.textAlign = 'center';
+      strokeAndFillText(ctx, ft.text, ft.x, ft.y, ft.color, '#000000', 3.5);
+      ctx.restore();
+    }
+  }
+
+  // --- MODAL / OVERLAY SCREENS ---
+  function renderTitleScreen() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.72)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // Title banner
+    ctx.fillStyle = '#dc2626';
+    drawRoundedRect(ctx, 24, 110, 312, 105, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.font = '900 24px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, 'マシマシ！', 180, 150, '#fef08a', '#7f1d1d', 4);
+    ctx.font = '900 30px sans-serif';
+    strokeAndFillText(ctx, '二郎コール大将', 180, 192, '#ffffff', '#7f1d1d', 4.5);
+
+    // Center Taisho illustration
+    drawSprite(0, 110, 230, 140, 150);
+
+    // Start Button
+    const startY = 410;
+    const startGrad = ctx.createLinearGradient(0, startY, 0, startY + 56);
+    startGrad.addColorStop(0, '#22c55e');
+    startGrad.addColorStop(1, '#15803d');
+    ctx.fillStyle = startGrad;
+    drawRoundedRect(ctx, 60, startY, 240, 56, 28);
+    ctx.fill();
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 22px sans-serif';
+    strokeAndFillText(ctx, '開店する！ (START)', 180, startY + 36, '#ffffff', '#14532d', 3.5);
+
+    // High Score Box
+    ctx.font = '900 14px sans-serif';
+    strokeAndFillText(ctx, `👑 本日の最高売上: ${highScore.toLocaleString()} pts`, 180, 500, '#fed7aa', '#000', 2.5);
+
+    // Guide info
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('お客さんのコールに合わせて4種の具材を投入！', 180, 535);
+    ctx.fillText('ノーミスコールでマシマシFEVER突入！', 180, 555);
+
+    ctx.restore();
+  }
+
+  function renderStageClearScreen() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // Golden Trophy Presentation (Quadrant 3)
+    drawSprite(3, 105, 120, 150, 150);
+
+    ctx.font = '900 32px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, 'STAGE CLEAR!!', 180, 310, '#fde047', '#78350f', 5);
+
+    ctx.font = '900 16px sans-serif';
+    strokeAndFillText(ctx, `ステージ ${stage} 完食・満員御礼！`, 180, 345, '#ffffff', '#000', 3);
+    strokeAndFillText(ctx, `累計SCORE: ${score.toLocaleString()}`, 180, 375, '#fed7aa', '#000', 3);
+    strokeAndFillText(ctx, `所持コイン: 💰${coins}`, 180, 405, '#fde047', '#000', 3);
+
+    // Next Stage Button
+    const nextY = 445;
+    ctx.fillStyle = '#ea580c';
+    drawRoundedRect(ctx, 60, nextY, 240, 54, 27);
+    ctx.fill();
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 20px sans-serif';
+    strokeAndFillText(ctx, '次のステージへ進む', 180, nextY + 35, '#ffffff', '#7c2d12', 3.5);
+
+    ctx.restore();
+  }
+
+  function renderGameOverScreen() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.font = '900 32px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, 'GAME OVER', 180, 200, '#ef4444', '#450a0a', 5);
+
+    ctx.font = '900 15px sans-serif';
+    strokeAndFillText(ctx, 'スープ切れまたは評判低下...', 180, 240, '#fca5a5', '#000', 3);
+    strokeAndFillText(ctx, `最終売上: ${score.toLocaleString()} pts`, 180, 290, '#ffffff', '#000', 3);
+    strokeAndFillText(ctx, `ハイスコア: ${highScore.toLocaleString()} pts`, 180, 320, '#fde047', '#000', 3);
+
+    // Retry Button
+    const retryY = 380;
+    ctx.fillStyle = '#dc2626';
+    drawRoundedRect(ctx, 60, retryY, 240, 54, 27);
+    ctx.fill();
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 20px sans-serif';
+    strokeAndFillText(ctx, 'もう一杯挑戦する (RETRY)', 180, retryY + 34, '#ffffff', '#450a0a', 3.5);
+
+    ctx.restore();
+  }
+
+  function renderPauseModal() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.78)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    drawRoundedRect(ctx, 40, 180, 280, 250, 16);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 26px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, '一時停止 (PAUSE)', 180, 230, '#ffffff', '#000', 3);
+
+    // Resume Button
+    ctx.fillStyle = '#22c55e';
+    drawRoundedRect(ctx, 70, 270, 220, 48, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = '900 18px sans-serif';
+    strokeAndFillText(ctx, '再開する (RESUME)', 180, 302, '#ffffff', '#14532d', 3);
+
+    // Quit to Title Button
+    ctx.fillStyle = '#dc2626';
+    drawRoundedRect(ctx, 70, 340, 220, 48, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    strokeAndFillText(ctx, 'タイトルへ戻る', 180, 372, '#ffffff', '#450a0a', 3);
+
+    ctx.restore();
+  }
+
+  function renderShopModal() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    drawRoundedRect(ctx, 25, 120, 310, 380, 16);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 24px sans-serif';
+    ctx.textAlign = 'center';
+    strokeAndFillText(ctx, '🏮 仕込み屋 (SHOP) 🏮', 180, 165, '#fde047', '#000', 3.5);
+
+    ctx.font = '900 14px sans-serif';
+    strokeAndFillText(ctx, `所持コイン: 💰 x${coins}`, 180, 195, '#ffffff', '#000', 2.5);
+
+    // Item 1: Free Coin refill (+100)
+    drawRoundedRect(ctx, 40, 215, 280, 52, 10);
+    ctx.fillStyle = '#334155'; ctx.fill();
+    ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.font = '900 14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('🪙 コイン補充 (+150 Coins)', 52, 246);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(240, 225, 70, 32);
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('GET!', 275, 246);
+
+    // Item 2: Full Heart Heal
+    drawRoundedRect(ctx, 40, 280, 280, 52, 10);
+    ctx.fillStyle = '#334155'; ctx.fill();
+    ctx.strokeStyle = '#64748b'; ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillText('❤️ 評判ハート全回復', 52, 311);
+    ctx.fillStyle = coins >= 60 ? '#22c55e' : '#64748b';
+    ctx.fillRect(240, 290, 70, 32);
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('💰60', 275, 311);
+
+    // Item 3: Full FEVER Charge
+    drawRoundedRect(ctx, 40, 345, 280, 52, 10);
+    ctx.fillStyle = '#334155'; ctx.fill();
+    ctx.strokeStyle = '#64748b'; ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('🔥 FEVER ゲージ即満タン', 52, 376);
+    ctx.fillStyle = coins >= 120 ? '#22c55e' : '#64748b';
+    ctx.fillRect(240, 355, 70, 32);
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('💰120', 275, 376);
+
+    // Close Shop button
+    ctx.fillStyle = '#dc2626';
+    drawRoundedRect(ctx, 90, 425, 180, 44, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = '900 16px sans-serif';
+    strokeAndFillText(ctx, '閉じる (CLOSE)', 180, 453, '#ffffff', '#450a0a', 3);
+
+    ctx.restore();
+  }
+
+  // --- MAIN LOOP ---
+  let lastTime = performance.now();
+
+  function gameLoop(time) {
+    const dt = Math.min((time - lastTime) / 1000, 0.1);
+    lastTime = time;
+
+    animTimer += dt;
+    bowlSquash += (1.0 - bowlSquash) * 0.15;
+    chefAnim = Math.max(0, chefAnim - dt * 2.5);
+    customer.bounce = Math.max(0, customer.bounce - dt * 3);
+
+    // Gameplay logic updates
+    if (gameState === STATE.PLAYING) {
+      // Stage timer
+      stageTimeLeft -= dt;
+      if (stageTimeLeft <= 0) {
+        stageTimeLeft = 0;
+        AudioSys.gameover();
+        gameState = STATE.GAME_OVER;
+      }
+
+      // Booster Timers
+      if (slowTimer > 0) slowTimer -= dt;
+      if (hintTimer > 0) hintTimer -= dt;
+
+      // FEVER Timer
+      if (feverTimer > 0) {
+        feverTimer -= dt;
+        if (feverTimer <= 0) {
+          feverTimer = 0;
+          feverGauge = 0;
+        }
+      }
+
+      // Customer Wait
+      const waitReduction = (slowTimer > 0 ? 0.5 : 1.0) * dt;
+      customer.wait -= waitReduction;
+
+      if (customer.wait <= 0) {
+        // Customer leaves angry
+        AudioSys.miss();
+        hearts--;
+        combo = 0;
+        addFloatText("怒って帰った... 💔", 180, 240, '#ef4444', 20);
+
+        if (hearts <= 0) {
+          hearts = 0;
+          AudioSys.gameover();
+          gameState = STATE.GAME_OVER;
+        } else {
+          generateOrder();
+        }
+      }
+    }
+
+    // --- RENDER PIPELINE ---
+    ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    renderBackground();
+    renderCustomer();
+    renderPlayArea();
+    renderToppingButtons();
+    renderBottomPanel();
+    renderHUD();
+    renderEffects(dt);
+
+    // Overlay Menus
+    if (gameState === STATE.TITLE) renderTitleScreen();
+    else if (gameState === STATE.STAGE_CLEAR) renderStageClearScreen();
+    else if (gameState === STATE.GAME_OVER) renderGameOverScreen();
+    else if (gameState === STATE.PAUSED) renderPauseModal();
+    else if (gameState === STATE.SHOP) renderShopModal();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  // --- TOUCH & CLICK INTERACTION COORDINATOR ---
+  function getLogicalCoords(evt) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = evt.touches && evt.touches.length > 0 ? evt.touches[0].clientX : evt.clientX;
+    const clientY = evt.touches && evt.touches.length > 0 ? evt.touches[0].clientY : evt.clientY;
+    const scaleX = LOGICAL_WIDTH / rect.width;
+    const scaleY = LOGICAL_HEIGHT / rect.height;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY
+    };
+  }
+
+  function handleInteraction(pos) {
+    AudioSys.init();
+    const x = pos.x;
+    const y = pos.y;
+
+    // TITLE SCREEN
+    if (gameState === STATE.TITLE) {
+      if (x >= 60 && x <= 300 && y >= 410 && y <= 470) {
+        restartGame();
+      }
+      return;
+    }
+
+    // STAGE CLEAR SCREEN
+    if (gameState === STATE.STAGE_CLEAR) {
+      if (x >= 60 && x <= 300 && y >= 445 && y <= 505) {
+        startStage(stage + 1);
+      }
+      return;
+    }
+
+    // GAME OVER SCREEN
+    if (gameState === STATE.GAME_OVER) {
+      if (x >= 60 && x <= 300 && y >= 380 && y <= 440) {
+        restartGame();
+      }
+      return;
+    }
+
+    // PAUSED MODAL
+    if (gameState === STATE.PAUSED) {
+      if (x >= 70 && x <= 290 && y >= 270 && y <= 320) {
+        gameState = STATE.PLAYING;
+      } else if (x >= 70 && x <= 290 && y >= 340 && y <= 390) {
+        gameState = STATE.TITLE;
+      }
+      return;
+    }
+
+    // SHOP MODAL
+    if (gameState === STATE.SHOP) {
+      // Item 1: Free Coin Refill
+      if (x >= 240 && x <= 310 && y >= 225 && y <= 257) {
+        coins += 150;
+        AudioSys.booster();
+        addFloatText("+150 コイン!", 180, 200, '#fde047', 18);
+      }
+      // Item 2: Full Heart Heal
+      else if (x >= 240 && x <= 310 && y >= 290 && y <= 322) {
+        if (coins >= 60) {
+          coins -= 60;
+          hearts = 3;
+          AudioSys.booster();
+          addFloatText("評判完全回復! ❤️", 180, 200, '#f43f5e', 18);
+        } else {
+          AudioSys.miss();
+        }
+      }
+      // Item 3: Full FEVER Charge
+      else if (x >= 240 && x <= 310 && y >= 355 && y <= 387) {
+        if (coins >= 120) {
+          coins -= 120;
+          feverTimer = FEVER_MAX_TIME;
+          feverGauge = 100;
+          AudioSys.fever();
+          addFloatText("FEVER MAX! 🔥", 180, 200, '#ffd700', 18);
+        } else {
+          AudioSys.miss();
+        }
+      }
+      // Close Button
+      else if (x >= 90 && x <= 270 && y >= 425 && y <= 470) {
+        gameState = STATE.PLAYING;
+      }
+      return;
+    }
+
+    // PLAYING STATE INTERACTIONS
+    if (gameState === STATE.PLAYING) {
+      // 1. Pause Button (Bottom Left)
+      if (x >= 10 && x <= 55 && y >= 560 && y <= 625) {
+        AudioSys.booster();
+        gameState = STATE.PAUSED;
+        return;
+      }
+
+      // 2. Shop Button (Bottom Right)
+      if (x >= 305 && x <= 350 && y >= 560 && y <= 625) {
+        AudioSys.booster();
+        gameState = STATE.SHOP;
+        return;
+      }
+
+      // 3. 3 Booster Buttons (SLOW, HINT, ZEN MASHI)
+      if (y >= 540 && y <= 620) {
+        if (x >= 74 && x <= 138) {
+          triggerBooster('slow');
+          return;
+        } else if (x >= 148 && x <= 212) {
+          triggerBooster('hint');
+          return;
+        } else if (x >= 222 && x <= 286) {
+          triggerBooster('zenmashi');
+          return;
+        }
+      }
+
+      // 4. 4 Topping Buttons (y: 468 ~ 518)
+      if (y >= 465 && y <= 522) {
+        const btnW = 76;
+        const spacing = 88;
+        const startX = 18;
+        for (let i = 0; i < 4; i++) {
+          const bx = startX + i * spacing;
+          if (x >= bx && x <= bx + btnW) {
+            onToppingTapped(TOPPINGS[i].id);
+            return;
+          }
+        }
+      }
+
+      // 5. Tapping Bowl directly can also trigger whoosh effect
+      if (x >= 110 && x <= 250 && y >= 340 && y <= 450) {
+        AudioSys.whoosh();
+        bowlSquash = 1.15;
+      }
+    }
+  }
+
+  // Event Listeners
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    handleInteraction(getLogicalCoords(e));
+  }, { passive: false });
+
+  canvas.addEventListener('mousedown', (e) => {
+    handleInteraction(getLogicalCoords(e));
+  });
+
+  // Start the RAF game loop
+  requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
