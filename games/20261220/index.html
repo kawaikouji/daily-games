@@ -1,0 +1,1289 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>つなげ！箱根タスキ・リレー</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0f19;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Segoe UI', sans-serif;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 450px;
+      max-height: 800px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      touch-action: none;
+      box-shadow: 0 0 25px rgba(0,0,0,0.8);
+      background-color: #1e293b;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-container">
+  <canvas id="canvas" width="360" height="640"></canvas>
+</div>
+
+<script>
+/**
+ * つなげ！箱根タスキ・リレー (Hakone Tasuki Relay)
+ * Complete Mobile Casual HTML5 Canvas Game
+ */
+
+// --- CANVAS & SCALING SETUP ---
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const LOGICAL_WIDTH = 360;
+const LOGICAL_HEIGHT = 640;
+
+function setupDPR() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = LOGICAL_WIDTH * dpr;
+  canvas.height = LOGICAL_HEIGHT * dpr;
+  ctx.scale(dpr, dpr);
+}
+window.addEventListener('resize', setupDPR);
+setupDPR();
+
+// --- SOUND SYNTHESIZER (Web Audio API) ---
+class SoundController {
+  constructor() {
+    this.ctx = null;
+    this.enabled = true;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioContext();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playStep() {
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(120, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, this.ctx.currentTime + 0.05);
+    gain.gain.setValueAtTime(0.08, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.05);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.05);
+  }
+  playWater() {
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(800, this.ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.25, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.12);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.12);
+  }
+  playCoin() {
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(987.77, this.ctx.currentTime); // B5
+    osc.frequency.setValueAtTime(1318.51, this.ctx.currentTime + 0.08); // E6
+    gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.2);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.2);
+  }
+  playHit() {
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(30, this.ctx.currentTime + 0.25);
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.25);
+  }
+  playPass() {
+    if (!this.enabled || !this.ctx) return;
+    const notes = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      const startTime = this.ctx.currentTime + idx * 0.06;
+      gain.gain.setValueAtTime(0.25, startTime);
+      gain.gain.linearRampToValueAtTime(0.01, startTime + 0.25);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(startTime);
+      osc.stop(startTime + 0.25);
+    });
+  }
+  playBooster(type) {
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type === 'turbo' ? 'sawtooth' : 'sine';
+    const startFreq = type === 'water' ? 400 : (type === 'cheer' ? 300 : 200);
+    const endFreq = type === 'water' ? 900 : (type === 'cheer' ? 700 : 1200);
+    osc.frequency.setValueAtTime(startFreq, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, this.ctx.currentTime + 0.35);
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.35);
+  }
+  playFever() {
+    if (!this.enabled || !this.ctx) return;
+    [523.25, 659.25, 783.99, 987.77, 1046.50, 1318.51].forEach((f, i) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      const t = this.ctx.currentTime + i * 0.05;
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.linearRampToValueAtTime(0.01, t + 0.2);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+}
+const sounds = new SoundController();
+
+// --- TRANSPARENT SPRITE HELPER WITH BFS FLOOD-FILL ---
+const loadedSprites = {};
+
+function loadSprite(key, src, isSheet = false) {
+  const img = new Image();
+  const spriteObj = { img: img, canvas: null, ready: false };
+  loadedSprites[key] = spriteObj;
+
+  img.onload = () => {
+    // Create an offscreen canvas for edge BFS chroma-keying
+    const c = document.createElement('canvas');
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    c.width = w;
+    c.height = h;
+    const cctx = c.getContext('2d');
+    cctx.drawImage(img, 0, 0);
+
+    // Only process background transparency for chars and ui sprite sheets
+    if (key === 'chars' || key === 'ui') {
+      const imgData = cctx.getImageData(0, 0, w, h);
+      const data = imgData.data;
+      const bgR = data[0], bgG = data[1], bgB = data[2], bgA = data[3];
+
+      // Perform outer border BFS flood-fill keying if image has a solid light background
+      if (bgA > 0 && (bgR > 220 && bgG > 220 && bgB > 220)) {
+        const visited = new Uint8Array(w * h);
+        const queue = [];
+
+        const checkAndEnqueue = (x, y) => {
+          const idx = y * w + x;
+          if (visited[idx]) return;
+          const p = idx * 4;
+          const dr = data[p] - bgR;
+          const dg = data[p+1] - bgG;
+          const db = data[p+2] - bgB;
+          const dist = Math.sqrt(dr*dr + dg*dg + db*db);
+          if (dist < 65) {
+            visited[idx] = 1;
+            queue.push(idx);
+          }
+        };
+
+        for (let x = 0; x < w; x++) { checkAndEnqueue(x, 0); checkAndEnqueue(x, h - 1); }
+        for (let y = 0; y < h; y++) { checkAndEnqueue(0, y); checkAndEnqueue(w - 1, y); }
+
+        let head = 0;
+        while (head < queue.length) {
+          const curr = queue[head++];
+          const cx = curr % w;
+          const cy = Math.floor(curr / w);
+          const p = curr * 4;
+          data[p + 3] = 0; // set alpha to 0
+
+          const neighbors = [[cx+1, cy], [cx-1, cy], [cx, cy+1], [cx, cy-1]];
+          for (let i = 0; i < neighbors.length; i++) {
+            const nx = neighbors[i][0];
+            const ny = neighbors[i][1];
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const nidx = ny * w + nx;
+              if (!visited[nidx]) {
+                const np = nidx * 4;
+                const dr = data[np] - bgR;
+                const dg = data[np+1] - bgG;
+                const db = data[np+2] - bgB;
+                const dist = Math.sqrt(dr*dr + dg*dg + db*db);
+                if (dist < 65) {
+                  visited[nidx] = 1;
+                  queue.push(nidx);
+                }
+              }
+            }
+          }
+        }
+        cctx.putImageData(imgData, 0, 0);
+      }
+    }
+    spriteObj.canvas = c;
+    spriteObj.ready = true;
+  };
+  img.src = src;
+}
+
+// Load MANDATORY Drive assets from ./assets/
+loadSprite('bg', './assets/bg.jpg');
+loadSprite('chars', './assets/chars.png', true);
+loadSprite('ui', './assets/ui.png', true);
+
+// Utility sprite draw functions
+function drawCharSprite(quadrant, dx, dy, dw, dh) {
+  const sprite = loadedSprites['chars'];
+  if (sprite && sprite.ready && sprite.canvas) {
+    const sw = sprite.canvas.width / 2;
+    const sh = sprite.canvas.height / 2;
+    let sx = 0, sy = 0;
+    if (quadrant === 'water') { sx = sw; sy = 0; }
+    else if (quadrant === 'cone') { sx = 0; sy = sh; }
+    else if (quadrant === 'trophy') { sx = sw; sy = sh; }
+    ctx.drawImage(sprite.canvas, sx, sy, sw, sh, dx, dy, dw, dh);
+  } else {
+    // Vector fallback while loading
+    ctx.save();
+    ctx.translate(dx + dw/2, dy + dh/2);
+    if (quadrant === 'hero') {
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath(); ctx.arc(0, 0, dw/2, 0, Math.PI*2); ctx.fill();
+    } else if (quadrant === 'water') {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-dw/4, -dh/2, dw/2, dh);
+    } else if (quadrant === 'cone') {
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath(); ctx.moveTo(0, -dh/2); ctx.lineTo(dw/2, dh/2); ctx.lineTo(-dw/2, dh/2); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-dw/3, -dh/3, dw*0.66, dh*0.66);
+    }
+    ctx.restore();
+  }
+}
+
+function drawUIButton(colIndex, dx, dy, dw, dh) {
+  const sprite = loadedSprites['ui'];
+  if (sprite && sprite.ready && sprite.canvas) {
+    const bw = sprite.canvas.width / 5;
+    const bh = sprite.canvas.height;
+    ctx.drawImage(sprite.canvas, colIndex * bw, 0, bw, bh, dx, dy, dw, dh);
+  } else {
+    // Vector fallback while loading
+    ctx.save();
+    ctx.fillStyle = colIndex === 3 ? '#6366f1' : (colIndex === 4 ? '#f43f5e' : '#eab308');
+    ctx.beginPath(); ctx.arc(dx + dw/2, dy + dh/2, dw/2, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+// --- GAME CONFIG & STATE ---
+const LANES = [100, 180, 260];
+const STATE_TITLE = 0;
+const STATE_PLAY = 1;
+const STATE_PAUSE = 2;
+const STATE_SHOP = 3;
+const STATE_CLEAR = 4;
+const STATE_GAMEOVER = 5;
+
+let gameState = STATE_TITLE;
+let currentStage = 1;
+let highScore = parseInt(localStorage.getItem('hakone_highscore') || '0');
+let totalCoins = parseInt(localStorage.getItem('hakone_coins') || '150');
+
+// Gameplay variables
+let bgScrollY = 0;
+let baseSpeed = 4.0;
+let currentSpeed = 4.0;
+let score = 0;
+let coinsCollected = 0;
+let stamina = 100;
+let maxStamina = 100;
+let hearts = 3;
+let feverMeter = 0; // 0 to 100
+let isFever = false;
+let feverTimer = 0;
+let combo = 0; // Kizuna combo multiplier
+let checkpointIndex = 0;
+let totalCheckpoints = 5;
+let distanceToNextCheckpoint = 800;
+
+// Booster timers & costs
+let waterShieldTimer = 0;
+let cheerMagnetTimer = 0;
+let turboBoostTimer = 0;
+const BOOSTER_COSTS = { water: 30, cheer: 40, turbo: 50 };
+
+// Player entity
+const player = {
+  lane: 1,
+  x: LANES[1],
+  y: 460,
+  width: 54,
+  height: 54,
+  bobAnim: 0,
+  hitInvincible: 0
+};
+
+// Spawners & Active Entities
+let gameEntities = []; // cones, water, coins, speed arrows, pass circles
+let particles = [];
+let popups = [];
+
+function getMultiplier() {
+  if (combo >= 9) return 3.0;
+  if (combo >= 6) return 2.0;
+  if (combo >= 3) return 1.5;
+  return 1.0;
+}
+
+// --- GAME INIT & RESET ---
+function initStage(stageNum) {
+  currentStage = stageNum;
+  totalCheckpoints = stageNum === 3 ? 6 : 5;
+  checkpointIndex = 0;
+  distanceToNextCheckpoint = 700;
+  baseSpeed = 3.8 + (stageNum - 1) * 0.8;
+  currentSpeed = baseSpeed;
+  score = 0;
+  coinsCollected = 0;
+  stamina = maxStamina;
+  hearts = 3;
+  feverMeter = 0;
+  isFever = false;
+  feverTimer = 0;
+  combo = 0;
+  waterShieldTimer = 0;
+  cheerMagnetTimer = 0;
+  turboBoostTimer = 0;
+  gameEntities = [];
+  particles = [];
+  popups = [];
+  player.lane = 1;
+  player.x = LANES[1];
+  player.hitInvincible = 0;
+}
+
+function triggerFever() {
+  isFever = true;
+  feverTimer = 10.0; // 10 seconds
+  feverMeter = 100;
+  sounds.playFever();
+  addPopup('山の神 FEVER!!', LOGICAL_WIDTH/2, 280, '#facc15', 36);
+  createConfetti(100);
+}
+
+function addPopup(text, x, y, color = '#facc15', size = 24) {
+  popups.push({ text, x, y, color, size, life: 1.0, maxLife: 1.0 });
+}
+
+function createConfetti(count = 30) {
+  const colors = ['#f43f5e', '#38bdf8', '#facc15', '#4ade80', '#c084fc', '#ffffff'];
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x: Math.random() * LOGICAL_WIDTH,
+      y: Math.random() * (LOGICAL_HEIGHT * 0.6),
+      vx: (Math.random() - 0.5) * 6,
+      vy: Math.random() * 4 + 2,
+      size: Math.random() * 6 + 4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      rotation: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 0.2,
+      life: 1.5
+    });
+  }
+}
+
+function createSparkles(x, y, color = '#facc15', count = 12) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 4 + 1;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: Math.random() * 4 + 2,
+      color,
+      life: 0.6
+    });
+  }
+}
+
+// --- ENTITY SPAWNING ---
+let spawnTimer = 0;
+function updateSpawns(dt) {
+  distanceToNextCheckpoint -= currentSpeed * dt * 45;
+
+  // Checkpoint / Tasuki Pass trigger
+  if (distanceToNextCheckpoint <= 0 && checkpointIndex < totalCheckpoints) {
+    checkpointIndex++;
+    distanceToNextCheckpoint = 800 + Math.random() * 200;
+    // Spawn PASS Ring
+    const lane = Math.floor(Math.random() * 3);
+    gameEntities.push({
+      type: 'pass',
+      lane: lane,
+      x: LANES[lane],
+      y: -80,
+      radius: 36,
+      passed: false,
+      missed: false
+    });
+  }
+
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnTimer = Math.max(0.4, 1.2 - currentSpeed * 0.08);
+    const lane = Math.floor(Math.random() * 3);
+    const rand = Math.random();
+
+    if (rand < 0.45) {
+      // Cone Obstacle
+      gameEntities.push({ type: 'cone', lane, x: LANES[lane], y: -50, width: 44, height: 44 });
+    } else if (rand < 0.70) {
+      // Water bottle
+      gameEntities.push({ type: 'water', lane, x: LANES[lane], y: -50, width: 38, height: 38 });
+    } else if (rand < 0.90) {
+      // Coin
+      gameEntities.push({ type: 'coin', lane, x: LANES[lane], y: -50, width: 30, height: 30 });
+    } else {
+      // Speed arrow boost
+      gameEntities.push({ type: 'arrow', lane, x: LANES[lane], y: -50, width: 36, height: 36 });
+    }
+  }
+}
+
+// --- BOOSTER ACTIONS ---
+function useBooster(type) {
+  if (gameState !== STATE_PLAY) return;
+  const cost = BOOSTER_COSTS[type];
+  if (totalCoins < cost) {
+    addPopup('コイン不足!', LOGICAL_WIDTH/2, 500, '#ef4444', 20);
+    return;
+  }
+  totalCoins -= cost;
+  localStorage.setItem('hakone_coins', totalCoins.toString());
+  sounds.playBooster(type);
+
+  if (type === 'water') {
+    stamina = maxStamina;
+    waterShieldTimer = 4.0; // 4s immunity
+    addPopup('STAMINA MAX & BARRIER!', player.x, player.y - 40, '#38bdf8', 20);
+    createSparkles(player.x, player.y, '#38bdf8', 20);
+  } else if (type === 'cheer') {
+    cheerMagnetTimer = 6.0;
+    // Clear cones on screen
+    gameEntities.forEach(e => {
+      if (e.type === 'cone') {
+        createSparkles(e.x, e.y, '#4ade80', 10);
+        e.destroyed = true;
+      }
+    });
+    addPopup('CHEER MAGNET!', player.x, player.y - 40, '#4ade80', 20);
+  } else if (type === 'turbo') {
+    turboBoostTimer = 5.0; // 5s invincible turbo
+    addPopup('TURBO SPURT!', player.x, player.y - 40, '#facc15', 22);
+    createSparkles(player.x, player.y, '#facc15', 25);
+  }
+}
+
+// --- INPUT HANDLING ---
+let touchStartX = 0;
+let touchStartY = 0;
+
+function handleTapOrClick(px, py) {
+  sounds.init();
+
+  // Bottom UI Buttons Check
+  if (py >= 530) {
+    if (px < 65) {
+      // PAUSE Button
+      if (gameState === STATE_PLAY) gameState = STATE_PAUSE;
+      else if (gameState === STATE_PAUSE) gameState = STATE_PLAY;
+      return;
+    }
+    if (px > 295) {
+      // SHOP Button
+      if (gameState === STATE_PLAY || gameState === STATE_TITLE) gameState = STATE_SHOP;
+      else if (gameState === STATE_SHOP) gameState = STATE_PLAY;
+      return;
+    }
+    // Booster 3 Buttons (WATER, CHEER, TURBO)
+    if (px >= 70 && px <= 140) { useBooster('water'); return; }
+    if (px > 140 && px <= 215) { useBooster('cheer'); return; }
+    if (px > 215 && px <= 290) { useBooster('turbo'); return; }
+  }
+
+  // Modals & Menu clicks
+  if (gameState === STATE_TITLE) {
+    if (py > 420 && py < 490) {
+      initStage(currentStage);
+      gameState = STATE_PLAY;
+    }
+    return;
+  }
+  if (gameState === STATE_PAUSE) {
+    if (py > 280 && py < 340) gameState = STATE_PLAY;
+    if (py > 360 && py < 420) { initStage(currentStage); gameState = STATE_PLAY; }
+    if (py > 440 && py < 500) gameState = STATE_TITLE;
+    return;
+  }
+  if (gameState === STATE_SHOP) {
+    if (py > 480 && py < 540) gameState = STATE_PLAY;
+    return;
+  }
+  if (gameState === STATE_CLEAR) {
+    if (py > 440 && py < 510) {
+      initStage(Math.min(3, currentStage + 1));
+      gameState = STATE_PLAY;
+    }
+    return;
+  }
+  if (gameState === STATE_GAMEOVER) {
+    if (py > 440 && py < 510) {
+      initStage(currentStage);
+      gameState = STATE_PLAY;
+    }
+    return;
+  }
+
+  // Gameplay In-Game Tap / PASS Timing Check
+  if (gameState === STATE_PLAY) {
+    // Check if near a PASS ring for timing tap
+    let passHandled = false;
+    gameEntities.forEach(e => {
+      if (e.type === 'pass' && !e.passed && !e.missed) {
+        const dy = Math.abs(player.y - e.y);
+        if (dy < 65) {
+          // PERFECT PASS!!
+          e.passed = true;
+          combo++;
+          stamina = Math.min(maxStamina, stamina + 40);
+          const pts = Math.floor(500 * getMultiplier() * (isFever ? 3 : 1));
+          score += pts;
+          if (feverMeter < 100 && !isFever) {
+            feverMeter = Math.min(100, feverMeter + 25);
+            if (feverMeter >= 100) triggerFever();
+          }
+          sounds.playPass();
+          addPopup('+500 PERFECT PASS!', LOGICAL_WIDTH/2, player.y - 50, '#facc15', 26);
+          createConfetti(40);
+          passHandled = true;
+        }
+      }
+    });
+
+    if (!passHandled) {
+      // Tap left or right half to change lane
+      if (px < LOGICAL_WIDTH / 2 && player.lane > 0) {
+        player.lane--;
+        sounds.playStep();
+      } else if (px >= LOGICAL_WIDTH / 2 && player.lane < 2) {
+        player.lane++;
+        sounds.playStep();
+      }
+    }
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = LOGICAL_WIDTH / rect.width;
+  const scaleY = LOGICAL_HEIGHT / rect.height;
+  touchStartX = (e.clientX - rect.left) * scaleX;
+  touchStartY = (e.clientY - rect.top) * scaleY;
+  handleTapOrClick(touchStartX, touchStartY);
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = LOGICAL_WIDTH / rect.width;
+  const scaleY = LOGICAL_HEIGHT / rect.height;
+  const endX = (e.clientX - rect.left) * scaleX;
+  const dx = endX - touchStartX;
+  if (Math.abs(dx) > 30 && gameState === STATE_PLAY) {
+    if (dx < 0 && player.lane > 0) { player.lane--; sounds.playStep(); }
+    else if (dx > 0 && player.lane < 2) { player.lane++; sounds.playStep(); }
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (gameState !== STATE_PLAY) return;
+  if ((e.key === 'ArrowLeft' || e.key === 'a') && player.lane > 0) {
+    player.lane--; sounds.playStep();
+  } else if ((e.key === 'ArrowRight' || e.key === 'd') && player.lane < 2) {
+    player.lane++; sounds.playStep();
+  } else if (e.key === ' ' || e.key === 'Enter') {
+    handleTapOrClick(player.x, player.y);
+  }
+});
+
+// --- MAIN UPDATE LOOP ---
+let lastTime = performance.now();
+
+function update(dt) {
+  if (gameState !== STATE_PLAY) return;
+
+  // Timers
+  if (waterShieldTimer > 0) waterShieldTimer -= dt;
+  if (cheerMagnetTimer > 0) cheerMagnetTimer -= dt;
+  if (turboBoostTimer > 0) turboBoostTimer -= dt;
+
+  if (isFever) {
+    feverTimer -= dt;
+    feverMeter = (feverTimer / 10.0) * 100;
+    if (feverTimer <= 0) {
+      isFever = false;
+      feverMeter = 0;
+    }
+  }
+
+  // Speed calculate
+  let targetSpeed = baseSpeed;
+  if (turboBoostTimer > 0) targetSpeed *= 1.8;
+  if (isFever) targetSpeed *= 1.6;
+  currentSpeed += (targetSpeed - currentSpeed) * 0.1;
+
+  // Background Scroll
+  bgScrollY = (bgScrollY + currentSpeed * 60 * dt) % LOGICAL_HEIGHT;
+
+  // Stamina consumption (No decay during water shield, turbo, or fever)
+  if (waterShieldTimer <= 0 && turboBoostTimer <= 0 && !isFever) {
+    stamina -= dt * (3.2 + (currentStage - 1) * 0.5);
+    if (stamina <= 0) {
+      stamina = 0;
+      gameState = STATE_GAMEOVER;
+      sounds.playHit();
+    }
+  }
+
+  // Player position smooth lerp
+  const targetX = LANES[player.lane];
+  player.x += (targetX - player.x) * 0.3;
+  player.bobAnim += dt * currentSpeed * 2.5;
+  if (player.hitInvincible > 0) player.hitInvincible -= dt;
+
+  // Score accumulation
+  const multiplier = getMultiplier() * (isFever ? 3.0 : 1.0);
+  score += Math.floor(currentSpeed * 4 * multiplier * dt * 10);
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('hakone_highscore', highScore.toString());
+  }
+
+  // Update Spawns & Entities
+  updateSpawns(dt);
+
+  for (let i = gameEntities.length - 1; i >= 0; i--) {
+    const e = gameEntities[i];
+    e.y += currentSpeed * 60 * dt;
+
+    // Cheer Magnet attraction effect
+    if (cheerMagnetTimer > 0 && (e.type === 'water' || e.type === 'coin')) {
+      e.x += (player.x - e.x) * 0.15;
+      e.y += (player.y - e.y) * 0.15;
+    }
+
+    // Collision Detection
+    const dx = player.x - e.x;
+    const dy = player.y - e.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+
+    if (dist < 38) {
+      if (e.type === 'water') {
+        stamina = Math.min(maxStamina, stamina + 25);
+        if (feverMeter < 100 && !isFever) {
+          feverMeter = Math.min(100, feverMeter + 10);
+          if (feverMeter >= 100) triggerFever();
+        }
+        sounds.playWater();
+        addPopup('+STAMINA', e.x, e.y, '#38bdf8', 18);
+        createSparkles(e.x, e.y, '#38bdf8', 10);
+        gameEntities.splice(i, 1);
+        continue;
+      }
+      else if (e.type === 'coin') {
+        coinsCollected++;
+        totalCoins++;
+        localStorage.setItem('hakone_coins', totalCoins.toString());
+        score += Math.floor(100 * multiplier);
+        if (feverMeter < 100 && !isFever) {
+          feverMeter = Math.min(100, feverMeter + 5);
+          if (feverMeter >= 100) triggerFever();
+        }
+        sounds.playCoin();
+        createSparkles(e.x, e.y, '#facc15', 8);
+        gameEntities.splice(i, 1);
+        continue;
+      }
+      else if (e.type === 'arrow') {
+        stamina = Math.min(maxStamina, stamina + 15);
+        score += Math.floor(300 * multiplier);
+        addPopup('SPEED UP!!', e.x, e.y, '#facc15', 20);
+        sounds.playCoin();
+        createSparkles(e.x, e.y, '#facc15', 12);
+        gameEntities.splice(i, 1);
+        continue;
+      }
+      else if (e.type === 'cone') {
+        const isInvincible = isFever || turboBoostTimer > 0 || waterShieldTimer > 0;
+        if (isInvincible) {
+          // Blast cone away!
+          createSparkles(e.x, e.y, '#f97316', 15);
+          score += 150;
+          gameEntities.splice(i, 1);
+          continue;
+        } else if (player.hitInvincible <= 0) {
+          hearts--;
+          combo = 0; // Break combo
+          player.hitInvincible = 1.2;
+          sounds.playHit();
+          addPopup('MISS!', player.x, player.y - 30, '#ef4444', 24);
+          createSparkles(player.x, player.y, '#ef4444', 15);
+          if (hearts <= 0) {
+            gameState = STATE_GAMEOVER;
+          }
+          gameEntities.splice(i, 1);
+          continue;
+        }
+      }
+    }
+
+    // Auto-miss pass check
+    if (e.type === 'pass' && !e.passed && !e.missed && e.y > player.y + 60) {
+      e.missed = true;
+      combo = 0;
+      stamina = Math.max(0, stamina - 15);
+      addPopup('PASS LATE!', e.x, e.y, '#f87171', 20);
+    }
+
+    // Remove off-screen entities
+    if (e.y > LOGICAL_HEIGHT + 100 || e.destroyed) {
+      gameEntities.splice(i, 1);
+    }
+  }
+
+  // Check stage clear condition
+  if (checkpointIndex >= totalCheckpoints && gameEntities.length === 0) {
+    gameState = STATE_CLEAR;
+    sounds.playPass();
+    createConfetti(120);
+  }
+
+  // Update Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx || 0;
+    p.y += p.vy || 0;
+    p.life -= dt;
+    if (p.rotation !== undefined) p.rotation += p.vRot || 0;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update Popups
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const pop = popups[i];
+    pop.y -= 30 * dt;
+    pop.life -= dt;
+    if (pop.life <= 0) popups.splice(i, 1);
+  }
+}
+
+// --- RENDERING ROUTINES ---
+function render() {
+  ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+  // 1. SCROLLING ROAD BACKGROUND (Using ./assets/bg.jpg)
+  const bgSprite = loadedSprites['bg'];
+  if (bgSprite && bgSprite.ready && bgSprite.img) {
+    const bgImg = bgSprite.img;
+    // Render 2 stacked background tiles for seamless vertical scrolling
+    const y1 = bgScrollY - LOGICAL_HEIGHT;
+    const y2 = bgScrollY;
+    ctx.drawImage(bgImg, 0, y1, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.drawImage(bgImg, 0, y2, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+  } else {
+    // Vector Fallback Road
+    ctx.fillStyle = '#86efac'; ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.fillStyle = '#94a3b8'; ctx.fillRect(50, 0, 260, LOGICAL_HEIGHT);
+    ctx.strokeStyle = '#ffffff'; ctx.setLineDash([15, 15]); ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(135, 0); ctx.lineTo(135, LOGICAL_HEIGHT); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(225, 0); ctx.lineTo(225, LOGICAL_HEIGHT); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 2. PASS CIRCLES & RUNWAY MARKINGS
+  gameEntities.forEach(e => {
+    if (e.type === 'pass') {
+      ctx.save();
+      ctx.translate(e.x, e.y);
+      // Outer Golden Glowing Pass Ring
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 6;
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 15;
+      ctx.beginPath();
+      ctx.arc(0, 0, e.radius + Math.sin(performance.now()*0.01)*4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+      ctx.fill();
+
+      // "PASS" text label inside circle
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('PASS', 0, 0);
+      ctx.restore();
+
+      // Waiting Teammate Runner next to pass circle
+      drawCharSprite('hero', e.x + 25, e.y - 25, 42, 42);
+    }
+  });
+
+  // 3. GAME ENTITIES (Cones, Water, Coins, Arrows)
+  gameEntities.forEach(e => {
+    if (e.type === 'cone') {
+      drawCharSprite('cone', e.x - e.width/2, e.y - e.height/2, e.width, e.height);
+    } else if (e.type === 'water') {
+      const bob = Math.sin(performance.now() * 0.008) * 4;
+      drawCharSprite('water', e.x - e.width/2, e.y - e.height/2 + bob, e.width, e.height);
+    } else if (e.type === 'coin') {
+      ctx.save();
+      ctx.translate(e.x, e.y);
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#ca8a04';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('¥', 0, 0);
+      ctx.restore();
+    } else if (e.type === 'arrow') {
+      ctx.save();
+      ctx.translate(e.x, e.y);
+      ctx.fillStyle = '#facc15';
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(-12, 10); ctx.lineTo(0, -12); ctx.lineTo(12, 10); ctx.lineTo(0, 2);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+  });
+
+  // 4. HERO RUNNER (Using ./assets/chars.png quadrant 0,0)
+  ctx.save();
+  const py = player.y + Math.sin(player.bobAnim) * 3;
+  ctx.translate(player.x, py);
+
+  // Kizuna Golden Trail or Fever Aura
+  if (isFever || turboBoostTimer > 0 || waterShieldTimer > 0 || combo >= 3) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, 36, 0, Math.PI * 2);
+    const grad = ctx.createRadialGradient(0, 0, 10, 0, 0, 40);
+    const colorStop = isFever ? '#facc15' : (waterShieldTimer > 0 ? '#38bdf8' : '#eab308');
+    grad.addColorStop(0, 'rgba(250, 204, 21, 0.8)');
+    grad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Hit blink effect
+  if (player.hitInvincible <= 0 || Math.floor(performance.now() * 0.02) % 2 === 0) {
+    drawCharSprite('hero', -player.width/2, -player.height/2, player.width, player.height);
+  }
+  ctx.restore();
+
+  // 5. PARTICLES & POPUPS
+  particles.forEach(p => {
+    ctx.save();
+    ctx.fillStyle = p.color;
+    ctx.translate(p.x, p.y);
+    if (p.rotation) ctx.rotate(p.rotation);
+    ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+    ctx.restore();
+  });
+
+  popups.forEach(pop => {
+    ctx.save();
+    ctx.font = `900 ${pop.size}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 4;
+    ctx.strokeText(pop.text, pop.x, pop.y);
+    ctx.fillStyle = pop.color;
+    ctx.fillText(pop.text, pop.x, pop.y);
+    ctx.restore();
+  });
+
+  // 6. TOP HUD (Navy & Gold Ribbon Header)
+  renderTopHUD();
+
+  // 7. BOTTOM CONTROLS PANEL (3 Booster Buttons + Pause + Shop)
+  renderBottomUI();
+
+  // 8. MODAL OVERLAYS (Title, Pause, Shop, Clear, Game Over)
+  renderModals();
+}
+
+// --- TOP HUD RENDERING (Faithful to Spec & Reference Image) ---
+function renderTopHUD() {
+  // Top Ribbon Banner Background (#1E3A8A Dark Navy + Gold Trim)
+  ctx.save();
+  ctx.fillStyle = '#1e3a8a';
+  ctx.beginPath();
+  ctx.roundRect(10, 10, 340, 42, 10);
+  ctx.fill();
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Stage Badge (Left)
+  ctx.fillStyle = '#d97706';
+  ctx.beginPath(); ctx.roundRect(16, 14, 70, 34, 6); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(`STAGE`, 51, 26);
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(`${currentStage}`, 51, 42);
+
+  // Score Display (Center)
+  ctx.fillStyle = '#facc15';
+  ctx.font = '900 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#000000';
+  ctx.shadowBlur = 4;
+  ctx.fillText(`SCORE ${score.toLocaleString()}`, 180, 37);
+  ctx.shadowBlur = 0;
+
+  // Coins Counter (Right)
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`Coins x${totalCoins}`, 340, 35);
+
+  // Checkpoint Progress Sub-bar (y: 56..74)
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.beginPath(); ctx.roundRect(15, 56, 330, 22, 10); ctx.fill();
+  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(`CHECKPOINT ${checkpointIndex}/${totalCheckpoints}`, 25, 71);
+
+  // Progress Bar Fill
+  const progressRatio = Math.min(1.0, checkpointIndex / totalCheckpoints);
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath(); ctx.roundRect(145, 62, 190 * progressRatio, 10, 5); ctx.fill();
+
+  // Mini Runner Icon moving on progress bar
+  const miniX = 145 + 190 * progressRatio;
+  drawCharSprite('hero', miniX - 10, 55, 20, 20);
+
+  // Feathered Rainbow FEVER Gauge (y: 84..112)
+  renderFeverBar(15, 84, 330, 26);
+
+  // Stamina & Hearts indicators
+  ctx.fillStyle = '#ef4444';
+  for (let i = 0; i < 3; i++) {
+    ctx.fillText(i < hearts ? '♥' : '♡', 25 + i * 16, 126);
+  }
+  // Stamina Bar
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(80, 116, 260, 8);
+  ctx.fillStyle = stamina > 30 ? '#38bdf8' : '#ef4444';
+  ctx.fillRect(80, 116, 260 * (stamina / maxStamina), 8);
+
+  ctx.restore();
+}
+
+function renderFeverBar(x, y, w, h) {
+  ctx.save();
+  // Rainbow Gradient
+  const feverGrad = ctx.createLinearGradient(x, y, x + w, y);
+  feverGrad.addColorStop(0, '#f43f5e');
+  feverGrad.addColorStop(0.25, '#fbbf24');
+  feverGrad.addColorStop(0.5, '#4ade80');
+  feverGrad.addColorStop(0.75, '#38bdf8');
+  feverGrad.addColorStop(1, '#c084fc');
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 13); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+
+  // Active Fill
+  const fillW = (w - 6) * (feverMeter / 100);
+  if (fillW > 0) {
+    ctx.fillStyle = feverGrad;
+    ctx.beginPath(); ctx.roundRect(x + 3, y + 3, fillW, h - 6, 10); ctx.fill();
+  }
+
+  // Left & Right Wings Graphic
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(x + 8, y + h/2, 10, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + w - 8, y + h/2, 10, 0, Math.PI*2); ctx.fill();
+
+  // "FEVER!!" Text
+  ctx.font = '900 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = '#000000'; ctx.lineWidth = 3;
+  ctx.strokeText('FEVER!!', x + w/2, y + h/2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('FEVER!!', x + w/2, y + h/2);
+  ctx.restore();
+}
+
+// --- BOTTOM UI PANEL RENDERING (Using ./assets/ui.png) ---
+function renderBottomUI() {
+  ctx.save();
+  // Deep Navy Bottom Box Frame (#0F172A + Gold Border)
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath(); ctx.roundRect(10, 530, 340, 100, 16); ctx.fill();
+  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3; ctx.stroke();
+
+  // Slicing ui.png horizontal strip (5 equal buttons)
+  // Col 0: WATER, Col 1: CHEER, Col 2: TURBO, Col 3: PAUSE, Col 4: SHOP
+  drawUIButton(3, 18, 555, 45, 45); // Pause
+  drawUIButton(0, 75, 545, 65, 65); // Water
+  drawUIButton(1, 148, 545, 65, 65); // Cheer
+  drawUIButton(2, 220, 545, 65, 65); // Turbo
+  drawUIButton(4, 296, 555, 45, 45); // Shop
+
+  // Labels & Coin Cost Overlay
+  ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+
+  // Water cost
+  ctx.fillStyle = totalCoins >= BOOSTER_COSTS.water ? '#ffffff' : '#94a3b8';
+  ctx.fillText(`WATER (${BOOSTER_COSTS.water})`, 107, 622);
+
+  // Cheer cost
+  ctx.fillStyle = totalCoins >= BOOSTER_COSTS.cheer ? '#ffffff' : '#94a3b8';
+  ctx.fillText(`CHEER (${BOOSTER_COSTS.cheer})`, 180, 622);
+
+  // Turbo cost
+  ctx.fillStyle = totalCoins >= BOOSTER_COSTS.turbo ? '#ffffff' : '#94a3b8';
+  ctx.fillText(`TURBO (${BOOSTER_COSTS.turbo})`, 252, 622);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('PAUSE', 40, 612);
+  ctx.fillText('SHOP', 318, 612);
+
+  ctx.restore();
+}
+
+// --- MODALS & OVERLAYS ---
+function renderModals() {
+  if (gameState === STATE_TITLE) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#facc15';
+    ctx.font = '900 26px sans-serif';
+    ctx.strokeStyle = '#000000'; ctx.lineWidth = 4;
+    ctx.strokeText('つなげ！箱根タスキ・リレー', LOGICAL_WIDTH/2, 180);
+    ctx.fillText('つなげ！箱根タスキ・リレー', LOGICAL_WIDTH/2, 180);
+
+    // Hero Preview Graphic
+    drawCharSprite('hero', LOGICAL_WIDTH/2 - 40, 220, 80, 80);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, LOGICAL_WIDTH/2, 340);
+
+    // Stage Selector / Start Button
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath(); ctx.roundRect(60, 420, 240, 60, 16); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 22px sans-serif';
+    ctx.fillText(`STAGE ${currentStage} START!`, LOGICAL_WIDTH/2, 458);
+    ctx.restore();
+  }
+  else if (gameState === STATE_PAUSE) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+    ctx.font = '900 28px sans-serif';
+    ctx.fillText('PAUSED', LOGICAL_WIDTH/2, 220);
+
+    // Resume button
+    ctx.fillStyle = '#3b82f6';
+    ctx.beginPath(); ctx.roundRect(80, 280, 200, 50, 12); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 18px sans-serif';
+    ctx.fillText('RESUME', LOGICAL_WIDTH/2, 312);
+
+    // Restart button
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath(); ctx.roundRect(80, 360, 200, 50, 12); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('RESTART', LOGICAL_WIDTH/2, 392);
+
+    // Quit Title button
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath(); ctx.roundRect(80, 440, 200, 50, 12); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('TITLE MENU', LOGICAL_WIDTH/2, 472);
+    ctx.restore();
+  }
+  else if (gameState === STATE_SHOP) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.fillStyle = '#facc15'; ctx.textAlign = 'center';
+    ctx.font = '900 26px sans-serif';
+    ctx.fillText('監督SHOP', LOGICAL_WIDTH/2, 140);
+
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`所持コイン: ${totalCoins} 枚`, LOGICAL_WIDTH/2, 180);
+
+    // Item List
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath(); ctx.roundRect(30, 210, 300, 240, 12); ctx.fill();
+
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left';
+    ctx.fillText('・WATER: スタミナ全回復 + 4秒バリア (30コイン)', 45, 250);
+    ctx.fillText('・CHEER: 画面上のコイン吸引 + コーン除去 (40コイン)', 45, 310);
+    ctx.fillText('・TURBO: 5秒間超高速スパート無敵 (50コイン)', 45, 370);
+
+    // Close button
+    ctx.fillStyle = '#3b82f6'; ctx.textAlign = 'center';
+    ctx.beginPath(); ctx.roundRect(80, 480, 200, 50, 12); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 18px sans-serif';
+    ctx.fillText('CLOSE', LOGICAL_WIDTH/2, 512);
+    ctx.restore();
+  }
+  else if (gameState === STATE_CLEAR) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Draw Trophy Sprite (chars quadrant 1,1)
+    drawCharSprite('trophy', LOGICAL_WIDTH/2 - 45, 140, 90, 90);
+
+    ctx.fillStyle = '#facc15';
+    ctx.font = '900 28px sans-serif';
+    ctx.fillText('STAGE CLEAR!!', LOGICAL_WIDTH/2, 260);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`STAGE SCORE: ${score.toLocaleString()}`, LOGICAL_WIDTH/2, 310);
+    ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, LOGICAL_WIDTH/2, 340);
+
+    // Next Stage Button
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath(); ctx.roundRect(60, 440, 240, 60, 16); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 20px sans-serif';
+    ctx.fillText(currentStage < 3 ? 'NEXT STAGE →' : 'REPLAY STAGE', LOGICAL_WIDTH/2, 477);
+    ctx.restore();
+  }
+  else if (gameState === STATE_GAMEOVER) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ef4444';
+    ctx.font = '900 28px sans-serif';
+    ctx.fillText('GAME OVER', LOGICAL_WIDTH/2, 220);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, LOGICAL_WIDTH/2, 290);
+    ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, LOGICAL_WIDTH/2, 320);
+
+    // Retry Button
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath(); ctx.roundRect(60, 440, 240, 60, 16); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 20px sans-serif';
+    ctx.fillText('RETRY ↺', LOGICAL_WIDTH/2, 477);
+    ctx.restore();
+  }
+}
+
+// --- MAIN LOOP RUNNER ---
+function loop(timestamp) {
+  const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
+  lastTime = timestamp;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
