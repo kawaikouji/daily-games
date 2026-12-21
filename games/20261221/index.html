@@ -1,0 +1,1803 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>キラキラ！クリスマスケーキ工房</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1a1528;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial Rounded MT Bold', sans-serif;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 480px;
+      max-height: 853px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      background: #000;
+    }
+    canvas {
+      display: block;
+      touch-action: none;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="canvas" width="360" height="640"></canvas>
+  </div>
+
+  <script>
+  (function() {
+    'use strict';
+
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    const V_WIDTH = 360;
+    const V_HEIGHT = 640;
+
+    // --- Audio System (Web Audio API) ---
+    class SoundFX {
+      constructor() {
+        this.ctx = null;
+        this.enabled = true;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) {
+            this.ctx = new AudioContext();
+          }
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+      playTone(freq, type = 'sine', duration = 0.15, gainVal = 0.25) {
+        if (!this.enabled || !this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+          gain.gain.setValueAtTime(gainVal, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + duration);
+        } catch(e) {}
+      }
+      swap() {
+        this.init();
+        this.playTone(480, 'triangle', 0.08, 0.2);
+      }
+      match(combo = 1) {
+        this.init();
+        if (!this.ctx) return;
+        const base = 523.25; // C5
+        const scale = [1, 1.122, 1.259, 1.335, 1.498, 1.681, 1.887, 2.0];
+        const step = Math.min(combo, 7);
+        const f1 = base * scale[step - 1];
+        const f2 = f1 * 1.5;
+        this.playTone(f1, 'sine', 0.18, 0.3);
+        setTimeout(() => this.playTone(f2, 'triangle', 0.22, 0.25), 60);
+      }
+      special() {
+        this.init();
+        if (!this.ctx) return;
+        const notes = [659.25, 783.99, 987.77, 1318.51];
+        notes.forEach((freq, idx) => {
+          setTimeout(() => this.playTone(freq, 'triangle', 0.25, 0.25), idx * 50);
+        });
+      }
+      bomb() {
+        this.init();
+        if (!this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(180, this.ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(30, this.ctx.currentTime + 0.35);
+          gain.gain.setValueAtTime(0.5, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.35);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start();
+          osc.stop(this.ctx.currentTime + 0.35);
+        } catch(e) {}
+      }
+      fever() {
+        this.init();
+        if (!this.ctx) return;
+        const melody = [523, 659, 783, 1046, 1318];
+        melody.forEach((n, i) => {
+          setTimeout(() => this.playTone(n, 'sine', 0.3, 0.3), i * 70);
+        });
+      }
+      clear() {
+        this.init();
+        if (!this.ctx) return;
+        const fan = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+        fan.forEach((f, i) => {
+          setTimeout(() => this.playTone(f, 'sine', 0.4, 0.3), i * 110);
+        });
+      }
+      fail() {
+        this.init();
+        if (!this.ctx) return;
+        const notes = [400, 350, 300, 240];
+        notes.forEach((f, i) => {
+          setTimeout(() => this.playTone(f, 'sawtooth', 0.25, 0.2), i * 120);
+        });
+      }
+    }
+    const sound = new SoundFX();
+
+    // --- Chroma Key & Asset Loader ---
+    const assets = {
+      bg: { img: null, loaded: false },
+      chars: { img: null, loaded: false },
+      ui: { img: null, loaded: false }
+    };
+
+    function loadSprite(src, keying = false) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = src;
+        img.onload = () => {
+          if (!keying) {
+            resolve(img);
+            return;
+          }
+          try {
+            const oc = document.createElement('canvas');
+            const ow = img.width;
+            const oh = img.height;
+            oc.width = ow;
+            oc.height = oh;
+            const octx = oc.getContext('2d');
+            octx.drawImage(img, 0, 0);
+            const idata = octx.getImageData(0, 0, ow, oh);
+            const data = idata.data;
+
+            // Check corner alpha
+            if (data[3] === 0) {
+              resolve(oc);
+              return;
+            }
+
+            // Outer border color BFS flood-fill keying
+            const tr = data[0], tg = data[1], tb = data[2];
+            const visited = new Uint8Array(ow * oh);
+            const queue = [];
+
+            function pushBorder(x, y) {
+              const idx = y * ow + x;
+              if (!visited[idx]) {
+                visited[idx] = 1;
+                queue.push(idx);
+              }
+            }
+
+            for (let x = 0; x < ow; x++) {
+              pushBorder(x, 0);
+              pushBorder(x, oh - 1);
+            }
+            for (let y = 0; y < oh; y++) {
+              pushBorder(0, y);
+              pushBorder(ow - 1, y);
+            }
+
+            let head = 0;
+            while (head < queue.length) {
+              const curr = queue[head++];
+              const cx = curr % ow;
+              const cy = Math.floor(curr / ow);
+              const p = curr * 4;
+
+              const r = data[p], g = data[p + 1], b = data[p + 2];
+              const dist = Math.hypot(r - tr, g - tg, b - tb);
+
+              if (dist < 75) {
+                if (dist < 45) {
+                  data[p + 3] = 0;
+                } else {
+                  data[p + 3] = Math.floor(255 * ((dist - 45) / 30));
+                }
+
+                // Expand neighbors
+                const nbs = [curr - 1, curr + 1, curr - ow, curr + ow];
+                if (cx > 0 && !visited[curr - 1]) { visited[curr - 1] = 1; queue.push(curr - 1); }
+                if (cx < ow - 1 && !visited[curr + 1]) { visited[curr + 1] = 1; queue.push(curr + 1); }
+                if (cy > 0 && !visited[curr - ow]) { visited[curr - ow] = 1; queue.push(curr - ow); }
+                if (cy < oh - 1 && !visited[curr + ow]) { visited[curr + ow] = 1; queue.push(curr + ow); }
+              }
+            }
+
+            octx.putImageData(idata, 0, 0);
+            resolve(oc);
+          } catch(err) {
+            resolve(img);
+          }
+        };
+        img.onerror = () => resolve(null);
+      });
+    }
+
+    loadSprite('./assets/bg.jpg', false).then(img => { if (img) { assets.bg.img = img; assets.bg.loaded = true; } });
+    loadSprite('./assets/chars.png', true).then(img => { if (img) { assets.chars.img = img; assets.chars.loaded = true; } });
+    loadSprite('./assets/ui.png', true).then(img => { if (img) { assets.ui.img = img; assets.ui.loaded = true; } });
+
+    // --- Game Constants & Board Setup ---
+    const GRID_SIZE = 6;
+    const BOARD_X = 22;
+    const BOARD_Y = 170;
+    const BOARD_SIZE = 316;
+    const CELL_SIZE = BOARD_SIZE / GRID_SIZE; // ~52.66px
+
+    // Sweets definitions:
+    // 0: Shortcake (chars.png top-right)
+    // 1: Matcha Tree cupcake (chars.png bottom-left)
+    // 2: Golden Bell (chars.png bottom-right)
+    // 3: Santa Chocolate Hat (canvas cute)
+    // 4: Snowman (canvas cute)
+    // 5: Berry Tart (canvas cute)
+    // 6: Wild Golden Bell (Fever mode wild)
+    const SWEET_TYPES = 6;
+
+    // Game States
+    const STATE_TITLE = 0;
+    const STATE_PLAYING = 1;
+    const STATE_PAUSE = 2;
+    const STATE_SHOP = 3;
+    const STATE_CLEAR = 4;
+    const STATE_GAMEOVER = 5;
+
+    let gameState = STATE_TITLE;
+    let stage = 1;
+    let score = 0;
+    let highScore = parseInt(localStorage.getItem('xmas_cake_high_score') || '35200', 10);
+    let coins = parseInt(localStorage.getItem('xmas_cake_coins') || '290', 10);
+    let moves = 14;
+
+    // Target orders: { 0: req, 1: req, ... }
+    let orders = {};
+    let orderProgress = {};
+
+    // FEVER gauge (0..100)
+    let feverGauge = 35;
+    let feverActive = false;
+    let feverTimer = 0;
+
+    // Multiplier & chain combo count
+    let comboChain = 0;
+
+    // Grid: grid[r][c] = { type, special: 0 (none), 1 (stripe), 2 (bomb), scale: 1, yOffset: 0, alpha: 1 }
+    let grid = [];
+    let selectedCell = null;
+    let isSwapping = false;
+    let isResolving = false;
+    let activeBooster = null; // 'pick', 'bomb'
+
+    // Floating particles & text
+    let particles = [];
+    let floatingTexts = [];
+
+    // Stages Config
+    const STAGE_CONFIG = [
+      { moves: 14, targets: { 0: 8, 1: 6 } },
+      { moves: 18, targets: { 0: 12, 1: 10, 2: 6 } },
+      { moves: 22, targets: { 0: 14, 1: 12, 2: 10, 5: 8 } },
+      { moves: 25, targets: { 0: 16, 1: 14, 2: 12, 4: 10 } }
+    ];
+
+    function initStage(sNum) {
+      stage = sNum;
+      const cfg = STAGE_CONFIG[Math.min(sNum - 1, STAGE_CONFIG.length - 1)];
+      moves = cfg.moves;
+      orders = Object.assign({}, cfg.targets);
+      orderProgress = {};
+      for (let k in orders) {
+        orderProgress[k] = 0;
+      }
+      feverGauge = 20;
+      feverActive = false;
+      feverTimer = 0;
+      comboChain = 0;
+      selectedCell = null;
+      activeBooster = null;
+      initBoard();
+    }
+
+    function initBoard() {
+      grid = [];
+      for (let r = 0; r < GRID_SIZE; r++) {
+        grid[r] = [];
+        for (let c = 0; c < GRID_SIZE; c++) {
+          grid[r][c] = generatePieceNoMatch(r, c);
+        }
+      }
+    }
+
+    function generatePieceNoMatch(r, c) {
+      let t;
+      let tries = 0;
+      do {
+        t = Math.floor(Math.random() * SWEET_TYPES);
+        tries++;
+      } while (
+        tries < 50 &&
+        ((c >= 2 && grid[r][c - 1] && grid[r][c - 2] && grid[r][c - 1].type === t && grid[r][c - 2].type === t) ||
+         (r >= 2 && grid[r - 1] && grid[r - 2] && grid[r - 1][c].type === t && grid[r - 2][c].type === t))
+      );
+      return { type: t, special: 0, scale: 1, yOffset: 0, alpha: 1 };
+    }
+
+    // --- Particle System ---
+    function spawnSparkle(x, y, count = 8, color = '#ffeb3b') {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 1.5 + Math.random() * 3.5;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 1,
+          size: 2 + Math.random() * 4,
+          color: color,
+          alpha: 1,
+          life: 0.6 + Math.random() * 0.4
+        });
+      }
+    }
+
+    function spawnSnowflake() {
+      if (particles.length > 80) return;
+      particles.push({
+        x: Math.random() * V_WIDTH,
+        y: -10,
+        vx: (Math.random() - 0.5) * 0.8,
+        vy: 0.8 + Math.random() * 1.5,
+        size: 1.5 + Math.random() * 2.5,
+        color: '#ffffff',
+        alpha: 0.8,
+        life: 5.0,
+        isSnow: true
+      });
+    }
+
+    function addFloatingText(text, x, y, color = '#ffe066', size = 20) {
+      floatingTexts.push({
+        text, x, y,
+        vy: -1.2,
+        alpha: 1,
+        color,
+        size,
+        life: 1.0
+      });
+    }
+
+    // --- Match-3 Core Logic ---
+    function checkMatches() {
+      const matched = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(false));
+      const matchGroups = [];
+
+      // Horizontal
+      for (let r = 0; r < GRID_SIZE; r++) {
+        let matchLen = 1;
+        for (let c = 0; c < GRID_SIZE; c++) {
+          const isSame = (c < GRID_SIZE - 1) && canMatch(grid[r][c], grid[r][c + 1]);
+          if (isSame) {
+            matchLen++;
+          } else {
+            if (matchLen >= 3) {
+              const group = [];
+              for (let i = 0; i < matchLen; i++) {
+                matched[r][c - i] = true;
+                group.push({ r, c: c - i });
+              }
+              matchGroups.push(group);
+            }
+            matchLen = 1;
+          }
+        }
+      }
+
+      // Vertical
+      for (let c = 0; c < GRID_SIZE; c++) {
+        let matchLen = 1;
+        for (let r = 0; r < GRID_SIZE; r++) {
+          const isSame = (r < GRID_SIZE - 1) && canMatch(grid[r][c], grid[r + 1][c]);
+          if (isSame) {
+            matchLen++;
+          } else {
+            if (matchLen >= 3) {
+              const group = [];
+              for (let i = 0; i < matchLen; i++) {
+                matched[r - i][c] = true;
+                group.push({ r: r - i, c });
+              }
+              matchGroups.push(group);
+            }
+            matchLen = 1;
+          }
+        }
+      }
+
+      return { hasMatches: matchGroups.length > 0, matched, matchGroups };
+    }
+
+    function canMatch(p1, p2) {
+      if (!p1 || !p2) return false;
+      if (p1.type === 6 || p2.type === 6) return true; // Wild Bell in FEVER
+      return p1.type === p2.type;
+    }
+
+    async function swapPieces(r1, c1, r2, c2) {
+      if (isSwapping || isResolving) return;
+      isSwapping = true;
+
+      // Animate swap
+      sound.swap();
+      const p1 = grid[r1][c1];
+      const p2 = grid[r2][c2];
+
+      // Quick visual swap
+      grid[r1][c1] = p2;
+      grid[r2][c2] = p1;
+
+      const { hasMatches } = checkMatches();
+
+      if (!hasMatches) {
+        // Swap back
+        await delay(180);
+        grid[r1][c1] = p1;
+        grid[r2][c2] = p2;
+        isSwapping = false;
+        return;
+      }
+
+      // Valid move!
+      moves = Math.max(0, moves - 1);
+      comboChain = 0;
+      isSwapping = false;
+      await resolveBoard();
+    }
+
+    function delay(ms) {
+      return new Promise(res => setTimeout(res, ms));
+    }
+
+    async function resolveBoard() {
+      isResolving = true;
+
+      let loop = true;
+      while (loop) {
+        const { hasMatches, matched, matchGroups } = checkMatches();
+        if (!hasMatches) {
+          loop = false;
+          break;
+        }
+
+        comboChain++;
+        const chainMultiplier = feverActive ? 3.0 : (comboChain === 1 ? 1.0 : comboChain === 2 ? 1.5 : comboChain === 3 ? 2.0 : 3.0);
+        sound.match(comboChain);
+
+        // Check for 4-match or 5-match special creation
+        const specialsToCreate = [];
+        matchGroups.forEach(grp => {
+          if (grp.length === 4) {
+            const anchor = grp[1];
+            specialsToCreate.push({ r: anchor.r, c: anchor.c, type: 1 }); // Stripe
+          } else if (grp.length >= 5) {
+            const anchor = grp[2];
+            specialsToCreate.push({ r: anchor.r, c: anchor.c, type: 2 }); // Bomb
+          }
+        });
+
+        // Trigger specials if any matched cell was already a special
+        for (let r = 0; r < GRID_SIZE; r++) {
+          for (let c = 0; c < GRID_SIZE; c++) {
+            if (matched[r][c] && grid[r][c].special > 0) {
+              triggerSpecial(r, c, grid[r][c].special, matched);
+            }
+          }
+        }
+
+        // Count cleared types & animate
+        let clearedCount = 0;
+        let avgX = 0, avgY = 0;
+
+        for (let r = 0; r < GRID_SIZE; r++) {
+          for (let c = 0; c < GRID_SIZE; c++) {
+            if (matched[r][c] && grid[r][c]) {
+              const cellX = BOARD_X + c * CELL_SIZE + CELL_SIZE / 2;
+              const cellY = BOARD_Y + r * CELL_SIZE + CELL_SIZE / 2;
+              spawnSparkle(cellX, cellY, 6, feverActive ? '#fffa88' : '#ffc107');
+
+              const pType = grid[r][c].type;
+              if (orderProgress[pType] !== undefined) {
+                orderProgress[pType]++;
+              }
+              clearedCount++;
+              avgX += cellX;
+              avgY += cellY;
+              grid[r][c] = null;
+            }
+          }
+        }
+
+        // Update score & floating chain text
+        if (clearedCount > 0) {
+          avgX /= clearedCount;
+          avgY /= clearedCount;
+          const points = Math.floor(clearedCount * 50 * chainMultiplier);
+          score += points;
+          if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('xmas_cake_high_score', highScore.toString());
+          }
+
+          if (comboChain >= 2) {
+            addFloatingText(`+${points} CHAIN!`, avgX, avgY, '#ffeb3b', 24);
+          } else {
+            addFloatingText(`+${points}`, avgX, avgY, '#fff', 18);
+          }
+
+          // FEVER gauge increment
+          if (!feverActive) {
+            feverGauge = Math.min(100, feverGauge + clearedCount * 2.5 + comboChain * 3);
+            if (feverGauge >= 100) {
+              activateFever();
+            }
+          }
+        }
+
+        // Place new special items in board
+        specialsToCreate.forEach(sp => {
+          grid[sp.r][sp.c] = {
+            type: Math.floor(Math.random() * SWEET_TYPES),
+            special: sp.type,
+            scale: 1,
+            yOffset: 0,
+            alpha: 1
+          };
+          spawnSparkle(BOARD_X + sp.c * CELL_SIZE + CELL_SIZE/2, BOARD_Y + sp.r * CELL_SIZE + CELL_SIZE/2, 16, '#ff4081');
+        });
+
+        await delay(200);
+
+        // Drop gravity
+        await applyGravity();
+        await delay(150);
+
+        // Check if all orders completed!
+        if (checkStageWon()) {
+          winStage();
+          isResolving = false;
+          return;
+        }
+      }
+
+      isResolving = false;
+
+      // Check game over if moves === 0 and not won
+      if (moves <= 0 && !checkStageWon()) {
+        gameOver();
+      }
+    }
+
+    function triggerSpecial(sr, sc, specType, matched) {
+      sound.special();
+      if (specType === 1) { // Stripe: row or column blast
+        const isRow = Math.random() > 0.5;
+        if (isRow) {
+          for (let c = 0; c < GRID_SIZE; c++) matched[sr][c] = true;
+        } else {
+          for (let r = 0; r < GRID_SIZE; r++) matched[r][sc] = true;
+        }
+      } else if (specType === 2) { // 3x3 Bomb
+        sound.bomb();
+        for (let r = Math.max(0, sr - 1); r <= Math.min(GRID_SIZE - 1, sr + 1); r++) {
+          for (let c = Math.max(0, sc - 1); c <= Math.min(GRID_SIZE - 1, sc + 1); c++) {
+            matched[r][c] = true;
+          }
+        }
+      }
+    }
+
+    async function applyGravity() {
+      for (let c = 0; c < GRID_SIZE; c++) {
+        let emptyRow = GRID_SIZE - 1;
+        for (let r = GRID_SIZE - 1; r >= 0; r--) {
+          if (grid[r][c] !== null) {
+            if (emptyRow !== r) {
+              grid[emptyRow][c] = grid[r][c];
+              grid[r][c] = null;
+            }
+            emptyRow--;
+          }
+        }
+        // Fill top empty cells
+        for (let r = emptyRow; r >= 0; r--) {
+          let t = Math.floor(Math.random() * SWEET_TYPES);
+          // If fever active, 25% chance of wild bell
+          if (feverActive && Math.random() < 0.25) {
+            t = 6;
+          }
+          grid[r][c] = {
+            type: t,
+            special: 0,
+            scale: 1,
+            yOffset: -(GRID_SIZE - r) * 20,
+            alpha: 1
+          };
+        }
+      }
+    }
+
+    function checkStageWon() {
+      for (let k in orders) {
+        if ((orderProgress[k] || 0) < orders[k]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function winStage() {
+      gameState = STATE_CLEAR;
+      sound.clear();
+      const bonusCoins = moves * 15 + 50;
+      coins += bonusCoins;
+      localStorage.setItem('xmas_cake_coins', coins.toString());
+      spawnSparkle(V_WIDTH / 2, V_HEIGHT / 2, 40, '#ffd700');
+    }
+
+    function gameOver() {
+      gameState = STATE_GAMEOVER;
+      sound.fail();
+    }
+
+    function activateFever() {
+      feverActive = true;
+      feverTimer = 10.0;
+      feverGauge = 100;
+      sound.fever();
+      addFloatingText('FEVER!! 3X SCORE!', V_WIDTH / 2, BOARD_Y + 140, '#ff1744', 28);
+
+      // Transform 3 random items to Wild Golden Bell
+      let converted = 0;
+      for (let i = 0; i < 20; i++) {
+        const r = Math.floor(Math.random() * GRID_SIZE);
+        const c = Math.floor(Math.random() * GRID_SIZE);
+        if (grid[r][c] && grid[r][c].type !== 6) {
+          grid[r][c].type = 6;
+          spawnSparkle(BOARD_X + c * CELL_SIZE + CELL_SIZE / 2, BOARD_Y + r * CELL_SIZE + CELL_SIZE / 2, 12, '#ffd700');
+          converted++;
+          if (converted >= 3) break;
+        }
+      }
+    }
+
+    // --- Boosters Handling ---
+    function useBooster(type) {
+      if (isSwapping || isResolving || gameState !== STATE_PLAYING) return;
+      const costs = { shuffle: 30, pick: 40, bomb: 60 };
+      const cost = costs[type] || 30;
+
+      if (coins < cost) {
+        addFloatingText('COIN 不足!', V_WIDTH / 2, 530, '#ff5252', 18);
+        return;
+      }
+
+      if (type === 'shuffle') {
+        coins -= cost;
+        localStorage.setItem('xmas_cake_coins', coins.toString());
+        sound.special();
+        // Flatten non-null cells, shuffle, and add a Stripe special
+        const pieces = [];
+        for (let r = 0; r < GRID_SIZE; r++) {
+          for (let c = 0; c < GRID_SIZE; c++) {
+            pieces.push(grid[r][c]);
+          }
+        }
+        for (let i = pieces.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [pieces[i], pieces[j]] = [pieces[j], pieces[i]];
+        }
+        let idx = 0;
+        for (let r = 0; r < GRID_SIZE; r++) {
+          for (let c = 0; c < GRID_SIZE; c++) {
+            grid[r][c] = pieces[idx++];
+          }
+        }
+        // Add ribbon stripe
+        const rr = Math.floor(Math.random() * GRID_SIZE);
+        const rc = Math.floor(Math.random() * GRID_SIZE);
+        grid[rr][rc].special = 1;
+        spawnSparkle(BOARD_X + rc * CELL_SIZE + CELL_SIZE/2, BOARD_Y + rr * CELL_SIZE + CELL_SIZE/2, 20, '#00e5ff');
+        addFloatingText('SHUFFLE & RIBBON!', V_WIDTH / 2, BOARD_Y + 150, '#40c4ff', 22);
+        resolveBoard();
+      } else if (type === 'pick') {
+        activeBooster = 'pick';
+        addFloatingText('タップして1個回収！', V_WIDTH / 2, BOARD_Y - 15, '#69f0ae', 18);
+      } else if (type === 'bomb') {
+        activeBooster = 'bomb';
+        addFloatingText('タップした場所を爆破！', V_WIDTH / 2, BOARD_Y - 15, '#ffd740', 18);
+      }
+    }
+
+    async function applyCellBooster(r, c) {
+      if (!grid[r][c]) return;
+      if (activeBooster === 'pick') {
+        coins -= 40;
+        localStorage.setItem('xmas_cake_coins', coins.toString());
+        const t = grid[r][c].type;
+        if (orderProgress[t] !== undefined) orderProgress[t]++;
+        sound.match(1);
+        spawnSparkle(BOARD_X + c * CELL_SIZE + CELL_SIZE/2, BOARD_Y + r * CELL_SIZE + CELL_SIZE/2, 15, '#00e676');
+        grid[r][c] = null;
+        activeBooster = null;
+        await applyGravity();
+        await resolveBoard();
+      } else if (activeBooster === 'bomb') {
+        coins -= 60;
+        localStorage.setItem('xmas_cake_coins', coins.toString());
+        sound.bomb();
+        for (let ro = Math.max(0, r - 1); ro <= Math.min(GRID_SIZE - 1, r + 1); ro++) {
+          for (let co = Math.max(0, c - 1); co <= Math.min(GRID_SIZE - 1, c + 1); co++) {
+            if (grid[ro][co]) {
+              const tp = grid[ro][co].type;
+              if (orderProgress[tp] !== undefined) orderProgress[tp]++;
+              spawnSparkle(BOARD_X + co * CELL_SIZE + CELL_SIZE/2, BOARD_Y + ro * CELL_SIZE + CELL_SIZE/2, 10, '#ff9100');
+              grid[ro][co] = null;
+            }
+          }
+        }
+        activeBooster = null;
+        await applyGravity();
+        await resolveBoard();
+      }
+    }
+
+    // --- Input & Touch Handling ---
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartGrid = null;
+
+    function getGridCoord(px, py) {
+      if (px >= BOARD_X && px <= BOARD_X + BOARD_SIZE &&
+          py >= BOARD_Y && py <= BOARD_Y + BOARD_SIZE) {
+        const c = Math.floor((px - BOARD_X) / CELL_SIZE);
+        const r = Math.floor((py - BOARD_Y) / CELL_SIZE);
+        if (r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE) {
+          return { r, c };
+        }
+      }
+      return null;
+    }
+
+    function handlePointerDown(e) {
+      sound.init();
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = V_WIDTH / rect.width;
+      const scaleY = V_HEIGHT / rect.height;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const x = (clientX - rect.left) * scaleX;
+      const y = (clientY - rect.top) * scaleY;
+
+      // Handle Modals
+      if (gameState === STATE_TITLE) {
+        if (x >= 80 && x <= 280 && y >= 450 && y <= 520) {
+          initStage(1);
+          gameState = STATE_PLAYING;
+        }
+        return;
+      }
+      if (gameState === STATE_PAUSE) {
+        if (x >= 90 && x <= 270 && y >= 320 && y <= 370) {
+          gameState = STATE_PLAYING;
+        } else if (x >= 90 && x <= 270 && y >= 390 && y <= 440) {
+          initStage(stage);
+          gameState = STATE_PLAYING;
+        }
+        return;
+      }
+      if (gameState === STATE_SHOP) {
+        // Buy +100 coins
+        if (x >= 60 && x <= 300 && y >= 270 && y <= 330) {
+          coins += 150;
+          localStorage.setItem('xmas_cake_coins', coins.toString());
+          sound.special();
+          addFloatingText('+150 COINS!', V_WIDTH/2, 300, '#ffd700', 20);
+        } else if (x >= 120 && x <= 240 && y >= 430 && y <= 480) {
+          gameState = STATE_PLAYING;
+        }
+        return;
+      }
+      if (gameState === STATE_CLEAR) {
+        if (x >= 80 && x <= 280 && y >= 450 && y <= 510) {
+          initStage(stage + 1);
+          gameState = STATE_PLAYING;
+        }
+        return;
+      }
+      if (gameState === STATE_GAMEOVER) {
+        if (x >= 80 && x <= 280 && y >= 450 && y <= 510) {
+          initStage(stage);
+          gameState = STATE_PLAYING;
+        }
+        return;
+      }
+
+      // Check Booster / UI buttons
+      // Bottom Booster Panel: y: 535 ~ 625
+      if (y >= 530 && y <= 630) {
+        // Pause Button (left: 10..55)
+        if (x >= 10 && x <= 60 && y >= 560 && y <= 620) {
+          sound.swap();
+          gameState = STATE_PAUSE;
+          return;
+        }
+        // Shop Button (right: 305..350)
+        if (x >= 305 && x <= 355 && y >= 560 && y <= 620) {
+          sound.swap();
+          gameState = STATE_SHOP;
+          return;
+        }
+        // Boosters:
+        // Shuffle: ~65..135, Pick: ~145..215, Bomb: ~225..295
+        if (x >= 65 && x <= 135) {
+          useBooster('shuffle');
+          return;
+        }
+        if (x >= 145 && x <= 215) {
+          useBooster('pick');
+          return;
+        }
+        if (x >= 225 && x <= 295) {
+          useBooster('bomb');
+          return;
+        }
+      }
+
+      // Board Interactions
+      const cell = getGridCoord(x, y);
+      if (cell) {
+        if (activeBooster) {
+          applyCellBooster(cell.r, cell.c);
+          return;
+        }
+
+        touchStartX = x;
+        touchStartY = y;
+        touchStartGrid = cell;
+
+        if (!selectedCell) {
+          selectedCell = cell;
+        } else {
+          // 2-Tap swap
+          const dr = Math.abs(selectedCell.r - cell.r);
+          const dc = Math.abs(selectedCell.c - cell.c);
+          if ((dr === 1 && dc === 0) || (dr === 0 && dc === 1)) {
+            swapPieces(selectedCell.r, selectedCell.c, cell.r, cell.c);
+            selectedCell = null;
+          } else {
+            selectedCell = cell;
+          }
+        }
+      } else {
+        selectedCell = null;
+      }
+    }
+
+    function handlePointerUp(e) {
+      if (!touchStartGrid || isSwapping || isResolving || activeBooster) {
+        touchStartGrid = null;
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = V_WIDTH / rect.width;
+      const scaleY = V_HEIGHT / rect.height;
+      const clientX = e.changedTouches ? e.changedTouches[0].clientX : e.clientX;
+      const clientY = e.changedTouches ? e.changedTouches[0].clientY : e.clientY;
+      const x = (clientX - rect.left) * scaleX;
+      const y = (clientY - rect.top) * scaleY;
+
+      const dx = x - touchStartX;
+      const dy = y - touchStartY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 18) {
+        let tr = touchStartGrid.r;
+        let tc = touchStartGrid.c;
+        if (Math.abs(dx) > Math.abs(dy)) {
+          tc += dx > 0 ? 1 : -1;
+        } else {
+          tr += dy > 0 ? 1 : -1;
+        }
+
+        if (tr >= 0 && tr < GRID_SIZE && tc >= 0 && tc < GRID_SIZE) {
+          swapPieces(touchStartGrid.r, touchStartGrid.c, tr, tc);
+          selectedCell = null;
+        }
+      }
+      touchStartGrid = null;
+    }
+
+    canvas.addEventListener('mousedown', handlePointerDown);
+    canvas.addEventListener('mouseup', handlePointerUp);
+    canvas.addEventListener('touchstart', handlePointerDown, { passive: false });
+    canvas.addEventListener('touchend', handlePointerUp, { passive: false });
+
+    // --- Rendering Helpers ---
+    function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+      if (typeof r === 'number') r = { tl: r, tr: r, br: r, bl: r };
+      ctx.beginPath();
+      ctx.moveTo(x + r.tl, y);
+      ctx.lineTo(x + w - r.tr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r.tr);
+      ctx.lineTo(x + w, y + h - r.br);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r.br, y + h);
+      ctx.lineTo(x + r.bl, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r.bl);
+      ctx.lineTo(x, y + r.tl);
+      ctx.quadraticCurveTo(x, y, x + r.tl, y);
+      ctx.closePath();
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    function drawPopText(text, x, y, size = 18, fillColor = '#ffffff', strokeColor = '#4a1508', strokeWidth = 4) {
+      ctx.font = `bold ${size}px "Hiragino Kaku Gothic ProN", Meiryo, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = strokeWidth;
+      ctx.strokeStyle = strokeColor;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = fillColor;
+      ctx.fillText(text, x, y);
+    }
+
+    // --- Sweets Renderers (Images & Vector Fallbacks) ---
+    function drawSweetPiece(type, special, x, y, size, animScale = 1, isSelected = false) {
+      ctx.save();
+      ctx.translate(x + size / 2, y + size / 2);
+      ctx.scale(animScale, animScale);
+
+      // Selected cell highlight pulse
+      if (isSelected) {
+        ctx.fillStyle = 'rgba(255, 235, 59, 0.35)';
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd700';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      const pSize = size * 0.88;
+      const halfP = pSize / 2;
+
+      // Slice from chars.png if loaded
+      const charsImg = assets.chars.loaded ? assets.chars.img : null;
+
+      if (charsImg) {
+        const sw = charsImg.width / 2;
+        const sh = charsImg.height / 2;
+
+        if (type === 0) {
+          // Top-right: Shortcake
+          ctx.drawImage(charsImg, sw, 0, sw, sh, -halfP, -halfP, pSize, pSize);
+        } else if (type === 1) {
+          // Bottom-left: Matcha Tree cupcake
+          ctx.drawImage(charsImg, 0, sh, sw, sh, -halfP, -halfP, pSize, pSize);
+        } else if (type === 2 || type === 6) {
+          // Bottom-right: Golden Bell (or wild bell)
+          ctx.drawImage(charsImg, sw, sh, sw, sh, -halfP, -halfP, pSize, pSize);
+          if (type === 6) {
+            // Wild glow
+            ctx.save();
+            ctx.shadowColor = '#fff566';
+            ctx.shadowBlur = 12;
+            ctx.strokeStyle = 'rgba(255, 215, 0, 0.8)';
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(-halfP + 2, -halfP + 2, pSize - 4, pSize - 4);
+            ctx.restore();
+          }
+        } else if (type === 3) {
+          // Santa Chocolate Hat
+          drawSantaHat(-halfP, -halfP, pSize);
+        } else if (type === 4) {
+          // Snowman
+          drawSnowman(-halfP, -halfP, pSize);
+        } else if (type === 5) {
+          // Berry Tart
+          drawBerryTart(-halfP, -halfP, pSize);
+        }
+      } else {
+        // Fallback vector sweets
+        drawVectorSweet(type, -halfP, -halfP, pSize);
+      }
+
+      // Specials Overlay
+      if (special === 1) { // Ribbon Stripe
+        ctx.save();
+        ctx.shadowColor = '#00e5ff';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = '#00e5ff';
+        ctx.fillRect(-halfP, -3, pSize, 6);
+        ctx.fillRect(-3, -halfP, 6, pSize);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (special === 2) { // Santa Bomb
+        ctx.save();
+        ctx.shadowColor = '#ff1744';
+        ctx.shadowBlur = 10;
+        ctx.strokeStyle = '#ff1744';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, halfP * 0.9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffeb3b';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('★', 0, 0);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    // --- Vector Sweets Details (Types 3, 4, 5) ---
+    function drawSantaHat(x, y, s) {
+      ctx.save();
+      ctx.translate(x + s/2, y + s/2);
+      // Dark Chocolate Hat Base
+      ctx.fillStyle = '#5c2c16';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, s*0.35, s*0.2, 0, 0, Math.PI*2);
+      ctx.fill();
+      // Hat Cone
+      ctx.fillStyle = '#6b3319';
+      ctx.beginPath();
+      ctx.moveTo(-s*0.25, 6);
+      ctx.quadraticCurveTo(-s*0.1, -s*0.35, s*0.25, -s*0.1);
+      ctx.quadraticCurveTo(s*0.25, 4, s*0.25, 6);
+      ctx.closePath();
+      ctx.fill();
+      // Cream Trim
+      ctx.fillStyle = '#fff9f0';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, s*0.32, s*0.1, 0, 0, Math.PI*2);
+      ctx.fill();
+      // White Pom-pom
+      ctx.beginPath();
+      ctx.arc(s*0.25, -s*0.1, s*0.11, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawSnowman(x, y, s) {
+      ctx.save();
+      ctx.translate(x + s/2, y + s/2);
+      // Bottom body
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0,0,0,0.1)';
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      ctx.arc(0, 7, s*0.28, 0, Math.PI*2);
+      ctx.fill();
+      // Head
+      ctx.beginPath();
+      ctx.arc(0, -9, s*0.2, 0, Math.PI*2);
+      ctx.fill();
+      // Eyes & smile
+      ctx.fillStyle = '#3e2723';
+      ctx.beginPath();
+      ctx.arc(-4, -11, 1.5, 0, Math.PI*2);
+      ctx.arc(4, -11, 1.5, 0, Math.PI*2);
+      ctx.fill();
+      // Carrot nose
+      ctx.fillStyle = '#ff7043';
+      ctx.beginPath();
+      ctx.moveTo(0, -9);
+      ctx.lineTo(6, -8);
+      ctx.lineTo(0, -7);
+      ctx.fill();
+      // Scarf
+      ctx.fillStyle = '#2e7d32';
+      ctx.fillRect(-s*0.2, -2, s*0.4, 4);
+      ctx.fillRect(4, -2, 4, 10);
+      ctx.restore();
+    }
+
+    function drawBerryTart(x, y, s) {
+      ctx.save();
+      ctx.translate(x + s/2, y + s/2);
+      // Crust
+      ctx.fillStyle = '#c77826';
+      ctx.beginPath();
+      ctx.arc(0, 2, s*0.38, 0, Math.PI*2);
+      ctx.fill();
+      // Custard
+      ctx.fillStyle = '#ffe082';
+      ctx.beginPath();
+      ctx.arc(0, 1, s*0.3, 0, Math.PI*2);
+      ctx.fill();
+      // Berries
+      const bColor = '#c2185b';
+      const berries = [
+        { x: -5, y: -4 }, { x: 5, y: -4 },
+        { x: -7, y: 3 }, { x: 0, y: 4 }, { x: 7, y: 3 }
+      ];
+      berries.forEach(b => {
+        ctx.fillStyle = bColor;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 4.5, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = '#f48fb1';
+        ctx.beginPath();
+        ctx.arc(b.x - 1, b.y - 1, 1.5, 0, Math.PI*2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    function drawVectorSweet(type, x, y, s) {
+      ctx.save();
+      ctx.translate(x + s/2, y + s/2);
+      const cols = ['#ef5350', '#66bb6a', '#fbc02d', '#795548', '#90caf9', '#e91e63', '#ffd700'];
+      ctx.fillStyle = cols[type % cols.length];
+      ctx.beginPath();
+      ctx.arc(0, 0, s*0.38, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // --- Main HUD & UI Renderers ---
+    function drawHUD() {
+      // 1. Top Festive Red Ribbon Banner (STAGE, SCORE, COINS)
+      ctx.save();
+      const ribGrad = ctx.createLinearGradient(0, 0, 0, 48);
+      ribGrad.addColorStop(0, '#e53935');
+      ribGrad.addColorStop(0.5, '#c62828');
+      ribGrad.addColorStop(1, '#8e0000');
+
+      ctx.fillStyle = ribGrad;
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 3;
+
+      // Ribbon shape with swallowtails
+      ctx.beginPath();
+      ctx.moveTo(10, 8);
+      ctx.lineTo(350, 8);
+      ctx.lineTo(340, 44);
+      ctx.lineTo(20, 44);
+      ctx.closePath();
+      ctx.fill();
+
+      // Golden Ribbon Trim
+      ctx.strokeStyle = '#ffe082';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Ribbon text
+      drawPopText('STAGE', 55, 18, 11, '#ffcdd2', '#5f0909', 2);
+      drawPopText(`${stage}`, 55, 32, 17, '#ffffff', '#5f0909', 3);
+
+      drawPopText('SCORE', 180, 18, 11, '#ffcdd2', '#5f0909', 2);
+      drawPopText(`${score.toLocaleString()}`, 180, 32, 18, '#ffffff', '#5f0909', 3);
+
+      // Coins counter
+      ctx.fillStyle = '#ffd54f';
+      ctx.beginPath();
+      ctx.arc(268, 26, 9, 0, Math.PI*2);
+      ctx.fill();
+      ctx.strokeStyle = '#ff8f00';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      drawPopText('$', 268, 26, 11, '#5d4037', '#fff', 1);
+
+      drawPopText(`×${coins}`, 302, 26, 15, '#ffffff', '#5f0909', 3);
+      ctx.restore();
+
+      // 2. Chef Bear (chars.png Top-Left: Hero Santa Bear)
+      const bearAnim = Math.sin(Date.now() * 0.004) * 3;
+      const charsImg = assets.chars.loaded ? assets.chars.img : null;
+      if (charsImg) {
+        const sw = charsImg.width / 2;
+        const sh = charsImg.height / 2;
+        ctx.save();
+        ctx.translate(35, 90 + bearAnim);
+        ctx.drawImage(charsImg, 0, 0, sw, sh, -32, -38, 72, 72);
+        ctx.restore();
+      } else {
+        // Fallback bear circle
+        ctx.fillStyle = '#8d6e63';
+        ctx.beginPath();
+        ctx.arc(40, 85 + bearAnim, 24, 0, Math.PI*2);
+        ctx.fill();
+      }
+
+      // 3. ORDER Card (Center: Target Orders)
+      ctx.save();
+      ctx.fillStyle = '#fffdf7';
+      ctx.shadowColor = 'rgba(0,0,0,0.25)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      roundRect(ctx, 80, 52, 185, 54, 10, true, false);
+
+      ctx.strokeStyle = '#d7ccc8';
+      ctx.lineWidth = 2;
+      roundRect(ctx, 80, 52, 185, 54, 10, false, true);
+
+      // Order Title with Holly Leaves
+      drawPopText('ORDER', 172, 59, 12, '#3e2723', '#ffffff', 2);
+
+      // Order Items layout
+      let orderX = 96;
+      let allDone = true;
+      for (let t in orders) {
+        const req = orders[t];
+        const cur = orderProgress[t] || 0;
+        const remain = Math.max(0, req - cur);
+        if (remain > 0) allDone = false;
+
+        drawSweetPiece(parseInt(t, 10), 0, orderX, 66, 26, 0.9);
+        drawPopText(`×${remain}`, orderX + 32, 79, 13, remain === 0 ? '#4caf50' : '#d84315', '#ffffff', 2);
+        orderX += 58;
+      }
+      if (allDone) {
+        drawPopText('COMPLETED! ✓', 172, 80, 13, '#2e7d32', '#ffffff', 2);
+      }
+      ctx.restore();
+
+      // 4. Gingerbread Cookie MOVES Ornament Badge (Right)
+      ctx.save();
+      const moveG = ctx.createRadialGradient(312, 80, 5, 312, 80, 32);
+      moveG.addColorStop(0, '#c62828');
+      moveG.addColorStop(1, '#8e0000');
+
+      ctx.fillStyle = moveG;
+      ctx.shadowColor = 'rgba(0,0,0,0.3)';
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(310, 82, 28, 0, Math.PI*2);
+      ctx.fill();
+
+      // Cookie scalloped border
+      ctx.strokeStyle = '#fff8e1';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      drawPopText('MOVES', 310, 70, 9, '#ffebee', '#4a0808', 2);
+      drawPopText(`${moves}`, 310, 88, 22, '#ffffff', '#4a0808', 3);
+      ctx.restore();
+
+      // 5. Feathered Rainbow FEVER Gauge (y: 116 ~ 140)
+      ctx.save();
+      const fvW = 200;
+      const fvX = (V_WIDTH - fvW) / 2;
+      const fvY = 120;
+      const fvH = 16;
+
+      // Wing ornaments on sides
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '14px sans-serif';
+      ctx.fillText('🪽', fvX - 18, fvY + 12);
+      ctx.fillText('🪽', fvX + fvW + 8, fvY + 12);
+
+      // Gauge background
+      ctx.fillStyle = '#37474f';
+      ctx.shadowColor = 'rgba(0,0,0,0.3)';
+      ctx.shadowBlur = 4;
+      roundRect(ctx, fvX, fvY, fvW, fvH, 8, true, false);
+
+      // Rainbow Fill
+      const pct = Math.max(0, Math.min(100, feverActive ? (feverTimer / 10.0) * 100 : feverGauge)) / 100;
+      if (pct > 0) {
+        const rGrad = ctx.createLinearGradient(fvX, fvY, fvX + fvW, fvY);
+        rGrad.addColorStop(0, '#ff1744');
+        rGrad.addColorStop(0.25, '#ff9100');
+        rGrad.addColorStop(0.5, '#ffea00');
+        rGrad.addColorStop(0.75, '#00e676');
+        rGrad.addColorStop(1, '#00e5ff');
+        ctx.fillStyle = rGrad;
+        roundRect(ctx, fvX, fvY, fvW * pct, fvH, 8, true, false);
+      }
+
+      ctx.strokeStyle = '#ffe57f';
+      ctx.lineWidth = 1.8;
+      roundRect(ctx, fvX, fvY, fvW, fvH, 8, false, true);
+
+      // Fever text
+      const feverLabel = feverActive ? `FEVER! ${Math.ceil(feverTimer)}s` : 'FEVER!!';
+      drawPopText(feverLabel, fvX + fvW / 2, fvY + 8, 11, '#ffffff', '#263238', 2);
+      ctx.restore();
+    }
+
+    // --- Board Wooden Frame & Candyland Decor ---
+    function drawBoardBackground() {
+      ctx.save();
+      // Gingerbread Board Outer Frame
+      ctx.fillStyle = '#d79a59';
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 5;
+      roundRect(ctx, BOARD_X - 8, BOARD_Y - 8, BOARD_SIZE + 16, BOARD_SIZE + 16, 16, true, false);
+
+      // White Icing snow drops on top border
+      ctx.fillStyle = '#fffdf7';
+      ctx.beginPath();
+      ctx.moveTo(BOARD_X - 8, BOARD_Y);
+      for (let i = 0; i < 9; i++) {
+        const seg = (BOARD_SIZE + 16) / 9;
+        ctx.quadraticCurveTo(BOARD_X - 8 + seg * i + seg/2, BOARD_Y + 10, BOARD_X - 8 + seg * (i + 1), BOARD_Y);
+      }
+      ctx.fill();
+
+      // Inner Board Grid Background
+      ctx.fillStyle = '#fcefdc';
+      roundRect(ctx, BOARD_X, BOARD_Y, BOARD_SIZE, BOARD_SIZE, 8, true, false);
+
+      // Checkerboard tiles
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if ((r + c) % 2 === 1) {
+            ctx.fillStyle = '#f5e4cb';
+            ctx.fillRect(BOARD_X + c * CELL_SIZE, BOARD_Y + r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+          }
+          // Delicate tile borders
+          ctx.strokeStyle = '#ebd4b7';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(BOARD_X + c * CELL_SIZE, BOARD_Y + r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+        }
+      }
+
+      // Holly leaves on 4 corners
+      drawHollyLeaf(BOARD_X - 3, BOARD_Y - 3);
+      drawHollyLeaf(BOARD_X + BOARD_SIZE + 3, BOARD_Y - 3);
+      drawHollyLeaf(BOARD_X - 3, BOARD_Y + BOARD_SIZE + 3);
+      drawHollyLeaf(BOARD_X + BOARD_SIZE + 3, BOARD_Y + BOARD_SIZE + 3);
+
+      ctx.restore();
+    }
+
+    function drawHollyLeaf(x, y) {
+      ctx.save();
+      ctx.fillStyle = '#2e7d32';
+      ctx.beginPath();
+      ctx.arc(x, y, 6, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#d50000';
+      ctx.beginPath();
+      ctx.arc(x + 2, y + 2, 3, 0, Math.PI*2);
+      ctx.arc(x - 2, y + 2, 3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // --- Bottom Controls & Boosters (Sliced from ui.png) ---
+    function drawBottomPanel() {
+      ctx.save();
+      const panelY = 525;
+      const panelH = 115;
+
+      // Dark Navy & Gold flourish bottom bar
+      const pGrad = ctx.createLinearGradient(0, panelY, 0, 640);
+      pGrad.addColorStop(0, '#0f172a');
+      pGrad.addColorStop(1, '#1e293b');
+
+      ctx.fillStyle = pGrad;
+      ctx.shadowColor = 'rgba(0,0,0,0.5)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = -3;
+      roundRect(ctx, 4, panelY, 352, panelH, { tl: 22, tr: 22, br: 0, bl: 0 }, true, false);
+
+      // Gold ornate border
+      ctx.strokeStyle = '#d4af37';
+      ctx.lineWidth = 2.5;
+      roundRect(ctx, 4, panelY, 352, panelH, { tl: 22, tr: 22, br: 0, bl: 0 }, false, true);
+
+      // Top star flourish
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('★', 180, panelY + 12);
+
+      const uiImg = assets.ui.loaded ? assets.ui.img : null;
+      const colW = uiImg ? uiImg.width / 5 : 64;
+      const colH = uiImg ? uiImg.height : 64;
+
+      // Draw Pause Button (Left: col 3)
+      const pBtnX = 14;
+      const pBtnY = 556;
+      const pBtnS = 44;
+      if (uiImg) {
+        ctx.drawImage(uiImg, colW * 3, 0, colW, colH, pBtnX, pBtnY, pBtnS, pBtnS);
+      } else {
+        ctx.fillStyle = '#5c6bc0';
+        roundRect(ctx, pBtnX, pBtnY, pBtnS, pBtnS, 8, true, true);
+        drawPopText('⏸', pBtnX + pBtnS/2, pBtnY + pBtnS/2, 18);
+      }
+      drawPopText('PAUSE', pBtnX + pBtnS/2, pBtnY + pBtnS + 10, 9, '#b0bec5', '#000', 2);
+
+      // Draw Shop Button (Right: col 4)
+      const sBtnX = 302;
+      const sBtnY = 556;
+      const sBtnS = 44;
+      if (uiImg) {
+        ctx.drawImage(uiImg, colW * 4, 0, colW, colH, sBtnX, sBtnY, sBtnS, sBtnS);
+      } else {
+        ctx.fillStyle = '#ef5350';
+        roundRect(ctx, sBtnX, sBtnY, sBtnS, sBtnS, 8, true, true);
+        drawPopText('🛒', sBtnX + sBtnS/2, sBtnY + sBtnS/2, 18);
+      }
+      drawPopText('SHOP', sBtnX + sBtnS/2, sBtnY + sBtnS + 10, 9, '#ffcdd2', '#000', 2);
+
+      // 3 Center Booster Round Buttons (Cols 0, 1, 2)
+      // Booster 1: SHUFFLE (Blue, col 0)
+      const b1X = 72;
+      const b1Y = 540;
+      const bSize = 62;
+      drawBoosterButton(uiImg, 0, b1X, b1Y, bSize, 'SHUFFLE', '30¢', activeBooster === 'shuffle');
+
+      // Booster 2: PICK (Green, col 1)
+      const b2X = 149;
+      const b2Y = 540;
+      drawBoosterButton(uiImg, 1, b2X, b2Y, bSize, 'PICK', '40¢', activeBooster === 'pick');
+
+      // Booster 3: BOMB (Gold, col 2)
+      const b3X = 226;
+      const b3Y = 540;
+      drawBoosterButton(uiImg, 2, b3X, b3Y, bSize, 'BOMB', '60¢', activeBooster === 'bomb');
+
+      ctx.restore();
+    }
+
+    function drawBoosterButton(uiImg, colIdx, x, y, size, label, cost, isActive) {
+      ctx.save();
+      if (isActive) {
+        ctx.shadowColor = '#00e5ff';
+        ctx.shadowBlur = 14;
+      }
+      if (uiImg) {
+        const colW = uiImg.width / 5;
+        const colH = uiImg.height;
+        ctx.drawImage(uiImg, colIdx * colW, 0, colW, colH, x, y, size, size);
+      } else {
+        const colors = ['#29b6f6', '#66bb6a', '#ffa726'];
+        ctx.fillStyle = colors[colIdx];
+        ctx.beginPath();
+        ctx.arc(x + size/2, y + size/2, size/2, 0, Math.PI*2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      // Label & Cost Badge
+      drawPopText(label, x + size / 2, y + size + 9, 10, '#ffffff', '#0f172a', 2.5);
+      drawPopText(cost, x + size / 2, y + size + 20, 9, '#ffe082', '#0f172a', 2);
+      ctx.restore();
+    }
+
+    // --- Modals & Overlays ---
+    function drawModals() {
+      if (gameState === STATE_TITLE) {
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+        // Title box
+        ctx.save();
+        ctx.fillStyle = '#fffdf7';
+        ctx.shadowColor = 'rgba(0,0,0,0.6)';
+        ctx.shadowBlur = 15;
+        roundRect(ctx, 30, 130, 300, 380, 18, true, false);
+
+        // Chef Bear preview
+        const charsImg = assets.chars.loaded ? assets.chars.img : null;
+        if (charsImg) {
+          const sw = charsImg.width / 2;
+          const sh = charsImg.height / 2;
+          ctx.drawImage(charsImg, 0, 0, sw, sh, 130, 150, 100, 100);
+        }
+
+        drawPopText('キラキラ！', 180, 275, 20, '#e53935', '#fff', 3);
+        drawPopText('クリスマスケーキ工房', 180, 305, 22, '#2e7d32', '#fff', 3);
+
+        ctx.font = '13px sans-serif';
+        ctx.fillStyle = '#5d4037';
+        ctx.textAlign = 'center';
+        ctx.fillText('3マッチでケーキを予約納品しよう！', 180, 345);
+        ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 375);
+
+        // Start Button
+        const btnGrad = ctx.createLinearGradient(80, 430, 80, 485);
+        btnGrad.addColorStop(0, '#ff5252');
+        btnGrad.addColorStop(1, '#c62828');
+        ctx.fillStyle = btnGrad;
+        roundRect(ctx, 80, 420, 200, 55, 25, true, false);
+        ctx.strokeStyle = '#ffe082';
+        ctx.lineWidth = 3;
+        roundRect(ctx, 80, 420, 200, 55, 25, false, true);
+
+        drawPopText('START GAME', 180, 448, 20, '#ffffff', '#5c0000', 3);
+        ctx.restore();
+      } else if (gameState === STATE_PAUSE) {
+        ctx.fillStyle = 'rgba(0,0,0,0.7)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+        drawPopText('PAUSED', 180, 230, 28, '#ffffff', '#000', 4);
+
+        // Resume Button
+        ctx.fillStyle = '#4caf50';
+        roundRect(ctx, 90, 320, 180, 50, 25, true, false);
+        drawPopText('RESUME', 180, 345, 18, '#ffffff', '#1b5e20', 3);
+
+        // Retry Button
+        ctx.fillStyle = '#ff9800';
+        roundRect(ctx, 90, 390, 180, 50, 25, true, false);
+        drawPopText('RETRY', 180, 415, 18, '#ffffff', '#e65100', 3);
+      } else if (gameState === STATE_SHOP) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+        ctx.fillStyle = '#fffdf7';
+        roundRect(ctx, 40, 180, 280, 320, 16, true, false);
+
+        drawPopText('★ SANTA SHOP ★', 180, 220, 20, '#d32f2f', '#fff', 3);
+        drawPopText(`所持コイン: ${coins}`, 180, 245, 14, '#ff8f00', '#fff', 2);
+
+        // Item 1: Free Coin Pack
+        ctx.fillStyle = '#f5f5f5';
+        roundRect(ctx, 60, 270, 240, 60, 10, true, true);
+        drawPopText('クリスマスプレゼント！', 180, 290, 14, '#333', '#fff', 2);
+        drawPopText('+150 COINS GET', 180, 312, 16, '#2e7d32', '#fff', 2);
+
+        // Close Button
+        ctx.fillStyle = '#78909c';
+        roundRect(ctx, 120, 430, 120, 45, 20, true, false);
+        drawPopText('CLOSE', 180, 453, 16, '#ffffff', '#263238', 3);
+      } else if (gameState === STATE_CLEAR) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+        ctx.fillStyle = '#fffdf7';
+        roundRect(ctx, 35, 140, 290, 380, 18, true, false);
+
+        // Bell decoration
+        const charsImg = assets.chars.loaded ? assets.chars.img : null;
+        if (charsImg) {
+          const sw = charsImg.width / 2;
+          const sh = charsImg.height / 2;
+          ctx.drawImage(charsImg, sw, sh, sw, sh, 130, 160, 100, 100);
+        }
+
+        drawPopText('STAGE CLEAR!!', 180, 280, 26, '#ffd700', '#5d4037', 4);
+        drawPopText(`STAGE ${stage} 納品完了！`, 180, 315, 16, '#2e7d32', '#fff', 2);
+        drawPopText(`残り手数ボーナス: +${moves * 15}¢`, 180, 345, 15, '#e65100', '#fff', 2);
+        drawPopText(`TOTAL SCORE: ${score.toLocaleString()}`, 180, 375, 17, '#c2185b', '#fff', 2);
+
+        // Next Stage button
+        ctx.fillStyle = '#43a047';
+        roundRect(ctx, 80, 440, 200, 55, 25, true, false);
+        ctx.strokeStyle = '#ffe082';
+        ctx.lineWidth = 3;
+        roundRect(ctx, 80, 440, 200, 55, 25, false, true);
+        drawPopText('NEXT STAGE', 180, 468, 19, '#ffffff', '#1b5e20', 3);
+      } else if (gameState === STATE_GAMEOVER) {
+        ctx.fillStyle = 'rgba(0,0,0,0.8)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+        ctx.fillStyle = '#fffdf7';
+        roundRect(ctx, 35, 180, 290, 320, 18, true, false);
+
+        drawPopText('GAME OVER', 180, 240, 26, '#e53935', '#000', 4);
+        drawPopText('手数がなくなりました…', 180, 280, 15, '#5d4037', '#fff', 2);
+        drawPopText(`SCORE: ${score.toLocaleString()}`, 180, 320, 18, '#ff8f00', '#fff', 2);
+        drawPopText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 350, 15, '#757575', '#fff', 2);
+
+        // Retry Button
+        ctx.fillStyle = '#ff5722';
+        roundRect(ctx, 80, 410, 200, 55, 25, true, false);
+        ctx.strokeStyle = '#ffe082';
+        ctx.lineWidth = 3;
+        roundRect(ctx, 80, 410, 200, 55, 25, false, true);
+        drawPopText('RETRY', 180, 438, 20, '#ffffff', '#bf360c', 3);
+      }
+    }
+
+    // --- Main Game Loop ---
+    let lastTime = performance.now();
+
+    function update(dt) {
+      // Background drifting snow
+      if (Math.random() < 0.15) {
+        spawnSnowflake();
+      }
+
+      // FEVER Timer Update
+      if (feverActive) {
+        feverTimer -= dt;
+        if (feverTimer <= 0) {
+          feverActive = false;
+          feverGauge = 0;
+          addFloatingText('FEVER FINISHED', V_WIDTH/2, BOARD_Y + 140, '#fff', 18);
+        }
+      }
+
+      // Update Particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= dt;
+        if (!p.isSnow) {
+          p.alpha = Math.max(0, p.life);
+        } else {
+          p.x += Math.sin(Date.now() * 0.002 + p.y) * 0.4;
+        }
+        if (p.life <= 0 || p.y > V_HEIGHT + 10) {
+          particles.splice(i, 1);
+        }
+      }
+
+      // Update Floating Texts
+      for (let i = floatingTexts.length - 1; i >= 0; i--) {
+        const ft = floatingTexts[i];
+        ft.y += ft.vy;
+        ft.life -= dt;
+        ft.alpha = Math.max(0, ft.life / 1.0);
+        if (ft.life <= 0) {
+          floatingTexts.splice(i, 1);
+        }
+      }
+    }
+
+    function render() {
+      ctx.clearRect(0, 0, V_WIDTH, V_HEIGHT);
+
+      // 1. Christmas Background Image
+      if (assets.bg.loaded && assets.bg.img) {
+        ctx.drawImage(assets.bg.img, 0, 0, V_WIDTH, V_HEIGHT);
+      } else {
+        ctx.fillStyle = '#fdf6e7';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+      }
+
+      // 2. Snow particles behind board
+      particles.forEach(p => {
+        if (p.isSnow) {
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      });
+
+      // 3. Main HUD (Ribbon, Chef Bear, Order Card, Moves Badge, Fever Bar)
+      drawHUD();
+
+      // 4. Board Gingerbread Base & Grid
+      drawBoardBackground();
+
+      // 5. Grid Sweets & Animations
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          const piece = grid[r] ? grid[r][c] : null;
+          if (piece) {
+            const isSel = selectedCell && selectedCell.r === r && selectedCell.c === c;
+            const px = BOARD_X + c * CELL_SIZE;
+            const py = BOARD_Y + r * CELL_SIZE + (piece.yOffset || 0);
+
+            // Gravity smooth slide
+            if (piece.yOffset < 0) {
+              piece.yOffset += 4;
+              if (piece.yOffset > 0) piece.yOffset = 0;
+            }
+
+            drawSweetPiece(piece.type, piece.special, px, py, CELL_SIZE, piece.scale, isSel);
+          }
+        }
+      }
+
+      // 6. Sparkle particles
+      particles.forEach(p => {
+        if (!p.isSnow) {
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      });
+
+      // 7. Floating Combo / Points Texts
+      floatingTexts.forEach(ft => {
+        ctx.save();
+        ctx.globalAlpha = ft.alpha;
+        drawPopText(ft.text, ft.x, ft.y, ft.size, ft.color, '#3e2723', 3.5);
+        ctx.restore();
+      });
+
+      // 8. Bottom Control Tray & Boosters
+      drawBottomPanel();
+
+      // 9. Modals & Overlays (Title, Pause, Shop, Clear, Game Over)
+      drawModals();
+    }
+
+    function gameLoop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.1);
+      lastTime = now;
+
+      update(dt);
+      render();
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    // --- Responsive Canvas Setup (devicePixelRatio) ---
+    function resizeCanvas() {
+      const container = document.getElementById('game-container');
+      const rect = container.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+
+      canvas.width = V_WIDTH * dpr;
+      canvas.height = V_HEIGHT * dpr;
+
+      ctx.resetTransform ? ctx.resetTransform() : ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('orientationchange', resizeCanvas);
+    resizeCanvas();
+
+    // Init & Start
+    initStage(1);
+    requestAnimationFrame(gameLoop);
+
+  })();
+  </script>
+</body>
+</html>
