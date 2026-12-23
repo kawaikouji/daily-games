@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ぷかぷか！ゆず風呂パラダイス</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0b131e;
+      font-family: "M PLUS Rounded 1c", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      touch-action: none;
+    }
+    #canvas-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 576px; /* 360 * 1.6 */
+      max-height: 1024px; /* 640 * 1.6 */
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+      background-color: #1e293b;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-container">
+    <canvas id="gameCanvas" width="360" height="640"></canvas>
+  </div>
+
+  <script>
+    // --- CANVAS & SYSTEM SETUP ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const LOGICAL_WIDTH = 360;
+    const LOGICAL_HEIGHT = 640;
+
+    let dpr = window.devicePixelRatio || 1;
+    function resizeCanvas() {
+      dpr = window.devicePixelRatio || 1;
+      canvas.width = LOGICAL_WIDTH * dpr;
+      canvas.height = LOGICAL_HEIGHT * dpr;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    // Coordinate conversion for Touch/Mouse input
+    function getCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const scaleX = LOGICAL_WIDTH / rect.width;
+      const scaleY = LOGICAL_HEIGHT / rect.height;
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY
+      };
+    }
+
+    // --- ASSETS LOADING & CHROMA-KEY TRANSPARENCY HELPER ---
+    const rawAssets = {
+      bg: { src: "./assets/bg.jpg", img: new Image(), loaded: false },
+      chars: { src: "./assets/chars.png", img: new Image(), loaded: false },
+      ui: { src: "./assets/ui.png", img: new Image(), loaded: false }
+    };
+
+    // Cleaned/transparent canvas cache
+    const sprites = {
+      bg: null,
+      chars: null,
+      ui: null
+    };
+
+    function processChromaKey(img) {
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = img.width;
+      offCanvas.height = img.height;
+      const offCtx = offCanvas.getContext('2d');
+      offCtx.drawImage(img, 0, 0);
+
+      const imgData = offCtx.getImageData(0, 0, img.width, img.height);
+      const data = imgData.data;
+
+      // Check pixel (0,0) alpha
+      const initialAlpha = data[3];
+      if (initialAlpha === 0) {
+        return offCanvas; // Already transparent
+      }
+
+      // Edge BFS Flood-Fill Chroma Key matching outer background color
+      const bgR = data[0], bgG = data[1], bgB = data[2];
+      const w = img.width;
+      const h = img.height;
+      const visited = new Uint8Array(w * h);
+      const queue = [];
+
+      // Add border pixels to BFS queue
+      for (let x = 0; x < w; x++) {
+        queue.push(x, 0);
+        queue.push(x, h - 1);
+        visited[0 * w + x] = 1;
+        visited[(h - 1) * w + x] = 1;
+      }
+      for (let y = 0; y < h; y++) {
+        queue.push(0, y);
+        queue.push(w - 1, y);
+        visited[y * w + 0] = 1;
+        visited[y * w + (w - 1)] = 1;
+      }
+
+      let qIdx = 0;
+      while (qIdx < queue.length) {
+        const cx = queue[qIdx++];
+        const cy = queue[qIdx++];
+        const idx = (cy * w + cx) * 4;
+
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+
+        // Color distance formula
+        const dist = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+
+        if (dist < 75) {
+          if (dist < 45) {
+            data[idx + 3] = 0; // Completely transparent
+          } else {
+            // Feather edge
+            const alphaFactor = (dist - 45) / 30;
+            data[idx + 3] = Math.floor(data[idx + 3] * alphaFactor);
+          }
+
+          // Neighbors
+          const neighbors = [
+            [cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]
+          ];
+          for (let i = 0; i < neighbors.length; i++) {
+            const nx = neighbors[i][0];
+            const ny = neighbors[i][1];
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const nPos = ny * w + nx;
+              if (!visited[nPos]) {
+                visited[nPos] = 1;
+                queue.push(nx, ny);
+              }
+            }
+          }
+        }
+      }
+
+      offCtx.putImageData(imgData, 0, 0);
+      return offCanvas;
+    }
+
+    let loadedCount = 0;
+    const totalAssets = 3;
+
+    function checkAllLoaded() {
+      loadedCount++;
+      if (loadedCount >= totalAssets) {
+        // Process transparency for sprite sheets
+        sprites.bg = rawAssets.bg.img; // BG doesn't need chroma keying
+        sprites.chars = processChromaKey(rawAssets.chars.img);
+        sprites.ui = processChromaKey(rawAssets.ui.img);
+      }
+    }
+
+    for (let key in rawAssets) {
+      const item = rawAssets[key];
+      item.img.onload = () => {
+        item.loaded = true;
+        checkAllLoaded();
+      };
+      item.img.onerror = () => {
+        console.warn(`Asset failed to load: ${item.src}. Vectors fallback active.`);
+        checkAllLoaded();
+      };
+      item.img.src = item.src;
+    }
+
+    // --- SOUND SYNTHESIZER (WEB AUDIO API) ---
+    class SoundController {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) {
+            this.ctx = new AudioContext();
+          }
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+      playPop(freq = 400) {
+        if (!this.ctx || this.muted) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(freq * 2.2, this.ctx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.4, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.08);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.09);
+      }
+      playShoot() {
+        if (!this.ctx || this.muted) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(250, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(600, this.ctx.currentTime + 0.12);
+        gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.12);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.13);
+      }
+      playBounce() {
+        if (!this.ctx || this.muted) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(180, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(320, this.ctx.currentTime + 0.06);
+        gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.06);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.07);
+      }
+      playSplash() {
+        if (!this.ctx || this.muted) return;
+        // White noise splash
+        const bufferSize = this.ctx.sampleRate * 0.25;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1200, this.ctx.currentTime);
+        filter.frequency.linearRampToValueAtTime(300, this.ctx.currentTime + 0.25);
+
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.5, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.25);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start();
+      }
+      playFever() {
+        if (!this.ctx || this.muted) return;
+        const notes = [523.25, 659.25, 783.99, 1046.50];
+        notes.forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime + idx * 0.08);
+          gain.gain.setValueAtTime(0.3, this.ctx.currentTime + idx * 0.08);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + idx * 0.08 + 0.2);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(this.ctx.currentTime + idx * 0.08);
+          osc.stop(this.ctx.currentTime + idx * 0.08 + 0.22);
+        });
+      }
+      playWin() {
+        if (!this.ctx || this.muted) return;
+        const notes = [440, 554.37, 659.25, 880];
+        notes.forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime + idx * 0.12);
+          gain.gain.setValueAtTime(0.35, this.ctx.currentTime + idx * 0.12);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + idx * 0.12 + 0.3);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(this.ctx.currentTime + idx * 0.12);
+          osc.stop(this.ctx.currentTime + idx * 0.12 + 0.32);
+        });
+      }
+      playDuck() {
+        if (!this.ctx || this.muted) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(450, this.ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(300, this.ctx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.25, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.15);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.16);
+      }
+      playBomb() {
+        if (!this.ctx || this.muted) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(40, this.ctx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.5, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.3);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.32);
+      }
+    }
+
+    const sound = new SoundController();
+
+    // --- GAME CONSTANTS & LAYOUT SPEC ---
+    const PLAY_AREA = {
+      minX: 34,
+      maxX: 326,
+      topY: 140,
+      bottomY: 525,
+      deadLineY: 430
+    };
+
+    const BUBBLE_RADIUS = 14.5;
+    const BUBBLE_DIAMETER = BUBBLE_RADIUS * 2;
+    const ROW_HEIGHT = BUBBLE_RADIUS * Math.sqrt(3); // Hexagonal row spacing (~25.1px)
+    const GRID_COLS = 10;
+    const GRID_ROWS = 12;
+
+    // Bubble Types: 0: Yuzu, 1: Duck, 2: Sakura, 3: Mint, 4: Vapor
+    const BUBBLE_TYPES = {
+      YUZU: 0,
+      DUCK: 1,
+      SAKURA: 2,
+      MINT: 3,
+      VAPOR: 4,
+      BOMB: 99
+    };
+
+    const TYPE_COLORS = {
+      0: '#FACC15', // Yuzu (Gold/Yellow)
+      1: '#F9A8D4', // Duck (Pink background tint)
+      2: '#F472B6', // Sakura
+      3: '#4ADE80', // Mint
+      4: '#C084FC', // Vapor
+      99: '#FBBF24' // Bomb
+    };
+
+    // --- GAME STATE VARIABLES ---
+    let gameState = 'START'; // 'START', 'PLAYING', 'PAUSED', 'SHOP', 'STAGE_CLEAR', 'GAME_OVER'
+    let currentStage = 1;
+    let score = 0;
+    let coins = 250;
+    let highScore = localStorage.getItem('yuzu_bath_highscore') ? parseInt(localStorage.getItem('yuzu_bath_highscore')) : 0;
+
+    // Stage targets & limits
+    let stageGoalType = 'YUZU';
+    let targetYuzu = 18;
+    let collectedYuzu = 0;
+    let targetDuck = 0;
+    let collectedDuck = 0;
+    let remainingShots = 22;
+
+    // Fever System
+    let feverGauge = 0; // 0 to 100
+    let isFever = false;
+    let feverTimer = 0;
+
+    // Boosters active flags & costs
+    const BOOSTER_COSTS = { GUIDE: 50, DUCK: 80, BOMB: 100 };
+    let boosterActive = {
+      GUIDE: false,
+      DUCK: false,
+      BOMB: false
+    };
+    let guideTimer = 0;
+
+    // Bubble Grid Array [row][col]
+    let grid = [];
+
+    // Shooter / Cannon
+    const launcherPos = { x: 180, y: 475 };
+    let aimAngle = -Math.PI / 2; // Pointing straight up initially
+    let currentShootingBubble = null;
+    let nextShootingBubbleType = 0;
+
+    // Flying bubble physics
+    let flyingBubble = null; // { x, y, vx, vy, type, bounced }
+
+    // Visual Effects Arrays
+    let particles = [];
+    let popups = [];
+    let swimmingDucks = [];
+
+    // Animation & Capybara logic
+    let animTime = 0;
+    let capybaraSquash = 0;
+
+    // --- GRID UTILITIES & GENERATION ---
+    function getBubbleCenter(r, c) {
+      const isOdd = (r % 2 !== 0);
+      const xOffset = isOdd ? BUBBLE_RADIUS : 0;
+      const x = PLAY_AREA.minX + BUBBLE_RADIUS + c * BUBBLE_DIAMETER + xOffset;
+      const y = PLAY_AREA.topY + BUBBLE_RADIUS + r * ROW_HEIGHT;
+      return { x, y };
+    }
+
+    function initStage(stageNum) {
+      currentStage = stageNum;
+      collectedYuzu = 0;
+      collectedDuck = 0;
+      feverGauge = 0;
+      isFever = false;
+      boosterActive.GUIDE = false;
+      boosterActive.DUCK = false;
+      boosterActive.BOMB = false;
+
+      if (stageNum === 1) {
+        targetYuzu = 18;
+        targetDuck = 0;
+        remainingShots = 22;
+      } else if (stageNum === 2) {
+        targetYuzu = 24;
+        targetDuck = 12;
+        remainingShots = 26;
+      } else {
+        targetYuzu = 25 + (stageNum - 3) * 5;
+        targetDuck = 10 + (stageNum - 3) * 3;
+        remainingShots = Math.max(18, 28 - (stageNum - 3));
+      }
+
+      // Build initial grid
+      grid = [];
+      const fillRows = Math.min(8, 4 + stageNum);
+      for (let r = 0; r < GRID_ROWS; r++) {
+        grid[r] = [];
+        const maxCols = (r % 2 !== 0) ? GRID_COLS - 1 : GRID_COLS;
+        for (let c = 0; c < maxCols; c++) {
+          if (r < fillRows) {
+            // Random bubble type selection biased for stage goals
+            let type = Math.floor(Math.random() * 5);
+            if (Math.random() < 0.45) type = BUBBLE_TYPES.YUZU;
+            else if (targetDuck > 0 && Math.random() < 0.35) type = BUBBLE_TYPES.DUCK;
+            grid[r][c] = { type, r, c, active: true };
+          } else {
+            grid[r][c] = null;
+          }
+        }
+      }
+
+      nextShootingBubbleType = getRandomBubbleTypeFromGrid();
+      prepareNextBubble();
+    }
+
+    function getRandomBubbleTypeFromGrid() {
+      const existingTypes = new Set();
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          if (grid[r][c] && grid[r][c].active) {
+            existingTypes.add(grid[r][c].type);
+          }
+        }
+      }
+      const arr = Array.from(existingTypes);
+      if (arr.length === 0) return BUBBLE_TYPES.YUZU;
+      return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    function prepareNextBubble() {
+      let bType = nextShootingBubbleType;
+      if (isFever) {
+        bType = BUBBLE_TYPES.BOMB;
+      } else if (boosterActive.BOMB) {
+        bType = BUBBLE_TYPES.BOMB;
+        boosterActive.BOMB = false;
+      }
+
+      currentShootingBubble = {
+        x: launcherPos.x,
+        y: launcherPos.y,
+        type: bType
+      };
+
+      nextShootingBubbleType = getRandomBubbleTypeFromGrid();
+    }
+
+    // --- GAME PHYSICS & MATCHING LOGIC ---
+    function shootBubble() {
+      if (flyingBubble || gameState !== 'PLAYING') return;
+      if (remainingShots <= 0 && !isFever) return;
+
+      if (!isFever) {
+        remainingShots--;
+      }
+
+      sound.playShoot();
+      capybaraSquash = 0.2; // Capybara squash animation trigger
+
+      const speed = 12;
+      flyingBubble = {
+        x: launcherPos.x,
+        y: launcherPos.y,
+        vx: Math.cos(aimAngle) * speed,
+        vy: Math.sin(aimAngle) * speed,
+        type: currentShootingBubble.type,
+        bounced: false
+      };
+
+      currentShootingBubble = null;
+    }
+
+    function updateFlyingBubble() {
+      if (!flyingBubble) return;
+
+      // Move
+      flyingBubble.x += flyingBubble.vx;
+      flyingBubble.y += flyingBubble.vy;
+
+      // Hinoki Wall Bounces (Left: minX, Right: maxX)
+      if (flyingBubble.x - BUBBLE_RADIUS <= PLAY_AREA.minX) {
+        flyingBubble.x = PLAY_AREA.minX + BUBBLE_RADIUS;
+        flyingBubble.vx = -flyingBubble.vx;
+        flyingBubble.bounced = true;
+        sound.playBounce();
+        createSparkle(flyingBubble.x, flyingBubble.y, '#67E8F9');
+      } else if (flyingBubble.x + BUBBLE_RADIUS >= PLAY_AREA.maxX) {
+        flyingBubble.x = PLAY_AREA.maxX - BUBBLE_RADIUS;
+        flyingBubble.vx = -flyingBubble.vx;
+        flyingBubble.bounced = true;
+        sound.playBounce();
+        createSparkle(flyingBubble.x, flyingBubble.y, '#67E8F9');
+      }
+
+      // Top Boundary Collision
+      if (flyingBubble.y - BUBBLE_RADIUS <= PLAY_AREA.topY) {
+        flyingBubble.y = PLAY_AREA.topY + BUBBLE_RADIUS;
+        snapAndProcess(flyingBubble);
+        return;
+      }
+
+      // Collision with existing bubbles
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active) {
+            const pos = getBubbleCenter(r, c);
+            const distSq = (flyingBubble.x - pos.x) ** 2 + (flyingBubble.y - pos.y) ** 2;
+            if (distSq <= (BUBBLE_DIAMETER - 2) ** 2) {
+              snapAndProcess(flyingBubble);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    function snapAndProcess(fBubble) {
+      // Find nearest grid position
+      let closestSlot = null;
+      let minDistance = Infinity;
+
+      for (let r = 0; r < GRID_ROWS; r++) {
+        const maxCols = (r % 2 !== 0) ? GRID_COLS - 1 : GRID_COLS;
+        for (let c = 0; c < maxCols; c++) {
+          if (!grid[r][c] || !grid[r][c].active) {
+            const pos = getBubbleCenter(r, c);
+            const d = Math.hypot(fBubble.x - pos.x, fBubble.y - pos.y);
+            if (d < minDistance) {
+              minDistance = d;
+              closestSlot = { r, c, x: pos.x, y: pos.y };
+            }
+          }
+        }
+      }
+
+      if (!closestSlot) {
+        closestSlot = { r: GRID_ROWS - 1, c: 0 };
+      }
+
+      const { r, c } = closestSlot;
+      grid[r][c] = { type: fBubble.type, r, c, active: true };
+
+      const wasBounced = fBubble.bounced;
+      const bType = fBubble.type;
+      flyingBubble = null;
+
+      if (bType === BUBBLE_TYPES.BOMB) {
+        sound.playBomb();
+        explodeAt(r, c, 1.8);
+      } else {
+        processMatches(r, c, wasBounced);
+      }
+
+      // Check stage end conditions
+      checkStageProgress();
+
+      // Next shot setup
+      if (gameState === 'PLAYING') {
+        prepareNextBubble();
+      }
+    }
+
+    function explodeAt(centerR, centerC, radiusMult = 1.5) {
+      const popped = [];
+      const centerPos = getBubbleCenter(centerR, centerC);
+
+      createSplashParticles(centerPos.x, centerPos.y, '#FACC15', 30);
+
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active) {
+            const pos = getBubbleCenter(r, c);
+            const d = Math.hypot(centerPos.x - pos.x, centerPos.y - pos.y);
+            if (d <= BUBBLE_DIAMETER * radiusMult) {
+              b.active = false;
+              popped.push(b);
+            }
+          }
+        }
+      }
+
+      if (popped.length > 0) {
+        awardPopScore(popped, false, 1.0);
+        dropFloatingBubbles();
+      }
+    }
+
+    function getNeighbors(r, c) {
+      const isOdd = (r % 2 !== 0);
+      const offsets = isOdd ? [
+        [-1, 0], [-1, 1], [0, -1], [0, 1], [1, 0], [1, 1]
+      ] : [
+        [-1, -1], [-1, 0], [0, -1], [0, 1], [1, -1], [1, 0]
+      ];
+
+      const neighbors = [];
+      offsets.forEach(([dr, dc]) => {
+        const nr = r + dr;
+        const nc = c + dc;
+        if (nr >= 0 && nr < GRID_ROWS) {
+          const maxCols = (nr % 2 !== 0) ? GRID_COLS - 1 : GRID_COLS;
+          if (nc >= 0 && nc < maxCols) {
+            neighbors.push({ r: nr, c: nc });
+          }
+        }
+      });
+      return neighbors;
+    }
+
+    function processMatches(startR, startC, wasBounced) {
+      const targetType = grid[startR][startC].type;
+      const matched = [];
+      const queue = [{ r: startR, c: startC }];
+      const visited = new Set();
+      visited.add(`${startR},${startC}`);
+
+      while (queue.length > 0) {
+        const current = queue.shift();
+        matched.push(current);
+
+        const neighbors = getNeighbors(current.r, current.c);
+        neighbors.forEach(n => {
+          const key = `${n.r},${n.c}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            const b = grid[n.r][n.c];
+            if (b && b.active && b.type === targetType) {
+              queue.push(n);
+            }
+          }
+        });
+      }
+
+      if (matched.length >= 3) {
+        sound.playPop();
+
+        matched.forEach(m => {
+          const b = grid[m.r][m.c];
+          b.active = false;
+          const pos = getBubbleCenter(m.r, m.c);
+          createSplashParticles(pos.x, pos.y, TYPE_COLORS[b.type] || '#FFFFFF', 10);
+        });
+
+        // Calculate Bank bonus
+        let comboMult = 1.0;
+        if (wasBounced) {
+          comboMult += 0.5;
+          const startPos = getBubbleCenter(startR, startC);
+          addPopupText(startPos.x, startPos.y, "+150 BANK!", "#67E8F9");
+          score += 150;
+        }
+
+        awardPopScore(matched, wasBounced, comboMult);
+
+        // Increase FEVER gauge
+        feverGauge = Math.min(100, feverGauge + matched.length * 8);
+        if (feverGauge >= 100 && !isFever) {
+          triggerFever();
+        }
+
+        // Drop isolated/floating bubbles
+        dropFloatingBubbles();
+      }
+    }
+
+    function dropFloatingBubbles() {
+      // Find all connected bubbles from row 0 using BFS
+      const connected = new Set();
+      const queue = [];
+
+      // Add all active bubbles in top row
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (grid[0][c] && grid[0][c].active) {
+          queue.push({ r: 0, c });
+          connected.add(`0,${c}`);
+        }
+      }
+
+      while (queue.length > 0) {
+        const curr = queue.shift();
+        const neighbors = getNeighbors(curr.r, curr.c);
+        neighbors.forEach(n => {
+          const key = `${n.r},${n.c}`;
+          if (!connected.has(key)) {
+            const b = grid[n.r][n.c];
+            if (b && b.active) {
+              connected.add(key);
+              queue.push(n);
+            }
+          }
+        });
+      }
+
+      // Collect all unconnected active bubbles
+      const floating = [];
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active && !connected.has(`${r},${c}`)) {
+            b.active = false;
+            floating.push(b);
+          }
+        }
+      }
+
+      if (floating.length > 0) {
+        sound.playSplash();
+        const count = floating.length;
+        const splashPoints = count * 300;
+        score += splashPoints;
+
+        // Popup "+300 SPLASH!" text effect
+        const avgX = floating.reduce((acc, b) => acc + getBubbleCenter(b.r, b.c).x, 0) / count;
+        const avgY = floating.reduce((acc, b) => acc + getBubbleCenter(b.r, b.c).y, 0) / count;
+
+        addPopupText(avgX, avgY, `+${splashPoints} SPLASH!`, '#FACC15', 1.4);
+        createSplashParticles(avgX, avgY, '#67E8F9', 25);
+
+        // Count dropped goals
+        floating.forEach(b => {
+          if (b.type === BUBBLE_TYPES.YUZU) collectedYuzu++;
+          if (b.type === BUBBLE_TYPES.DUCK) collectedDuck++;
+        });
+
+        // Increase FEVER on splash drop
+        feverGauge = Math.min(100, feverGauge + count * 10);
+        if (feverGauge >= 100 && !isFever) {
+          triggerFever();
+        }
+      }
+    }
+
+    function awardPopScore(matchedArr, wasBounced, mult) {
+      const basePoints = matchedArr.length * 100 * mult * (isFever ? 3 : 1);
+      score += Math.floor(basePoints);
+
+      matchedArr.forEach(m => {
+        if (m.type === BUBBLE_TYPES.YUZU) collectedYuzu++;
+        if (m.type === BUBBLE_TYPES.DUCK) collectedDuck++;
+      });
+    }
+
+    function triggerFever() {
+      isFever = true;
+      feverTimer = 10.0; // 10 seconds
+      sound.playFever();
+      addPopupText(180, 250, "GOLDEN YUZU FEVER!!", "#FACC15", 1.6);
+    }
+
+    function checkStageProgress() {
+      // Check if goal reached
+      const yuzuDone = collectedYuzu >= targetYuzu;
+      const duckDone = (targetDuck === 0) || (collectedDuck >= targetDuck);
+
+      if (yuzuDone && duckDone) {
+        gameState = 'STAGE_CLEAR';
+        sound.playWin();
+        if (score > highScore) {
+          highScore = score;
+          localStorage.setItem('yuzu_bath_highscore', highScore);
+        }
+        return;
+      }
+
+      // Check Game Over: bubbles reached deadline
+      let overflow = false;
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active) {
+            const pos = getBubbleCenter(r, c);
+            if (pos.y + BUBBLE_RADIUS >= PLAY_AREA.deadLineY) {
+              overflow = true;
+            }
+          }
+        }
+      }
+
+      if (overflow || (remainingShots <= 0 && !flyingBubble && !isFever)) {
+        gameState = 'GAME_OVER';
+      }
+    }
+
+    // --- BOOSTERS LOGIC ---
+    function useBooster(type) {
+      if (gameState !== 'PLAYING') return;
+
+      const cost = BOOSTER_COSTS[type];
+      if (coins < cost) {
+        addPopupText(180, 550, "NEED COINS!", "#EF4444");
+        return;
+      }
+
+      if (type === 'GUIDE') {
+        coins -= cost;
+        boosterActive.GUIDE = true;
+        guideTimer = 5.0; // 5 sec
+        sound.playPop(600);
+        addPopupText(180, 500, "SUPER GUIDE ACTIVE!", "#3B82F6");
+      } else if (type === 'DUCK') {
+        coins -= cost;
+        sound.playDuck();
+        // Clear lowest non-empty row using duck swimming visual
+        let targetRow = -1;
+        for (let r = GRID_ROWS - 1; r >= 0; r--) {
+          if (grid[r].some(b => b && b.active)) {
+            targetRow = r;
+            break;
+          }
+        }
+
+        if (targetRow !== -1) {
+          const rowY = getBubbleCenter(targetRow, 0).y;
+          swimmingDucks.push({ x: PLAY_AREA.minX - 30, y: rowY, row: targetRow });
+        }
+        addPopupText(180, 500, "DUCK ROW CLEAR!", "#10B981");
+      } else if (type === 'BOMB') {
+        coins -= cost;
+        sound.playBomb();
+        boosterActive.BOMB = true;
+        prepareNextBubble();
+        addPopupText(180, 500, "YUZU BOMB LOADED!", "#F59E0B");
+      }
+    }
+
+    function updateSwimmingDucks(dt) {
+      for (let i = swimmingDucks.length - 1; i >= 0; i--) {
+        const duck = swimmingDucks[i];
+        duck.x += 350 * dt;
+
+        // Clear bubbles as duck passes
+        const r = duck.row;
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active) {
+            const pos = getBubbleCenter(r, c);
+            if (duck.x >= pos.x - 10) {
+              b.active = false;
+              if (b.type === BUBBLE_TYPES.YUZU) collectedYuzu++;
+              if (b.type === BUBBLE_TYPES.DUCK) collectedDuck++;
+              score += 150;
+              createSplashParticles(pos.x, pos.y, '#FACC15', 8);
+            }
+          }
+        }
+
+        if (duck.x > PLAY_AREA.maxX + 40) {
+          swimmingDucks.splice(i, 1);
+          dropFloatingBubbles();
+          checkStageProgress();
+        }
+      }
+    }
+
+    // --- VISUAL EFFECTS & PARTICLES ---
+    function createSplashParticles(x, y, color, count = 12) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 1.5 + Math.random() * 4.5;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 1.0,
+          color,
+          radius: 2 + Math.random() * 3.5,
+          life: 1.0,
+          decay: 0.02 + Math.random() * 0.03
+        });
+      }
+    }
+
+    function createSparkle(x, y, color) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 2,
+        vy: (Math.random() - 0.5) * 2,
+        color,
+        radius: 3,
+        life: 1.0,
+        decay: 0.05
+      });
+    }
+
+    function addPopupText(x, y, text, color = '#FFFFFF', scale = 1.0) {
+      popups.push({
+        x, y, text, color, scale,
+        alpha: 1.0,
+        vy: -1.2,
+        life: 1.0
+      });
+    }
+
+    function updateParticles(dt) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.08; // Gravity
+        p.life -= p.decay;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      for (let i = popups.length - 1; i >= 0; i--) {
+        const pop = popups[i];
+        pop.y += pop.vy;
+        pop.life -= 0.02;
+        pop.alpha = Math.max(0, pop.life);
+        if (pop.life <= 0) popups.splice(i, 1);
+      }
+    }
+
+    // --- RENDERING PIPELINE ---
+    function render() {
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      // 1. BACKGROUND LAYER
+      renderBackground();
+
+      // 2. WATER RIPPLE / STEAM DECORATIONS
+      renderBathWaterDecorations();
+
+      // 3. CAPYBARA CHARACTER (Left side of launcher)
+      renderCapybara();
+
+      // 4. BUBBLE GRID & DEADLINE
+      renderGrid();
+
+      // 5. SWIMMING DUCKS & FLYING BUBBLE
+      renderSwimmingDucks();
+      renderLauncherAndTrajectory();
+
+      // 6. PARTICLES & POPUP TYPOGRAPHY
+      renderParticles();
+      renderPopups();
+
+      // 7. HUD & TOP RIBBON BANNER
+      renderHUD();
+
+      // 8. BOTTOM CONTROLS & BOOSTER BUTTONS
+      renderBottomControls();
+
+      // 9. MODALS & OVERLAYS (Start, Pause, Shop, Win, Game Over)
+      renderOverlays();
+
+      ctx.restore();
+    }
+
+    function renderBackground() {
+      if (sprites.bg) {
+        ctx.drawImage(sprites.bg, 0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      } else {
+        // Fallback wood bath frame
+        ctx.fillStyle = '#67E8F9';
+        ctx.fillRect(PLAY_AREA.minX, PLAY_AREA.topY, PLAY_AREA.maxX - PLAY_AREA.minX, PLAY_AREA.bottomY - PLAY_AREA.topY);
+        ctx.fillStyle = '#B45309';
+        ctx.fillRect(0, 0, PLAY_AREA.minX, LOGICAL_HEIGHT);
+        ctx.fillRect(PLAY_AREA.maxX, 0, LOGICAL_WIDTH - PLAY_AREA.maxX, LOGICAL_HEIGHT);
+      }
+    }
+
+    function renderBathWaterDecorations() {
+      // Floating water ripples
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 2;
+      const t = animTime * 2;
+      for (let i = 0; i < 3; i++) {
+        const rx = 80 + i * 90;
+        const ry = 420 + Math.sin(t + i) * 6;
+        ctx.beginPath();
+        ctx.ellipse(rx, ry, 20 + Math.sin(t + i) * 5, 5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function renderCapybara() {
+      const cx = 70;
+      const cy = 445;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      // Bounce/Squash anim
+      const bounceY = Math.sin(animTime * 3) * 3;
+      const scaleY = 1.0 - capybaraSquash;
+      const scaleX = 1.0 + capybaraSquash * 0.5;
+      ctx.translate(0, bounceY);
+      ctx.scale(scaleX, scaleY);
+
+      if (sprites.chars) {
+        // Quadrant (0,0) is Capybara
+        const sw = sprites.chars.width / 2;
+        const sh = sprites.chars.height / 2;
+        ctx.drawImage(sprites.chars, 0, 0, sw, sh, -42, -45, 84, 84);
+      } else {
+        // Vector fallback capybara
+        ctx.fillStyle = '#B45309';
+        ctx.beginPath();
+        ctx.arc(0, 0, 30, 0, Math.PI * 2);
+        ctx.fill();
+        // White towel on head
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(-12, -36, 24, 10);
+      }
+      ctx.restore();
+    }
+
+    function renderGrid() {
+      // Draw DeadLine warning line
+      ctx.save();
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.4)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(PLAY_AREA.minX, PLAY_AREA.deadLineY);
+      ctx.lineTo(PLAY_AREA.maxX, PLAY_AREA.deadLineY);
+      ctx.stroke();
+      ctx.restore();
+
+      // Draw Grid Bubbles
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          const b = grid[r][c];
+          if (b && b.active) {
+            const pos = getBubbleCenter(r, c);
+            renderBubble(pos.x, pos.y, b.type, BUBBLE_RADIUS);
+          }
+        }
+      }
+    }
+
+    function renderBubble(x, y, type, radius) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Water float bobbing animation
+      const floatY = Math.sin(animTime * 2.5 + x * 0.05 + y * 0.05) * 1.5;
+      ctx.translate(0, floatY);
+
+      // Shadow
+      ctx.fillStyle = 'rgba(15, 118, 110, 0.3)';
+      ctx.beginPath();
+      ctx.ellipse(0, radius - 2, radius * 0.8, radius * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (sprites.chars && (type === BUBBLE_TYPES.YUZU || type === BUBBLE_TYPES.DUCK)) {
+        // Draw colorful glass bubble background sphere
+        ctx.fillStyle = TYPE_COLORS[type] || '#FACC15';
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        const sw = sprites.chars.width / 2;
+        const sh = sprites.chars.height / 2;
+        if (type === BUBBLE_TYPES.YUZU) {
+          // Quadrant (w/2, 0)
+          ctx.drawImage(sprites.chars, sw, 0, sw, sh, -radius, -radius, radius * 2, radius * 2);
+        } else if (type === BUBBLE_TYPES.DUCK) {
+          // Quadrant (0, h/2)
+          ctx.drawImage(sprites.chars, 0, sh, sw, sh, -radius, -radius, radius * 2, radius * 2);
+        }
+      } else {
+        // Render 5 Bath Bubble Types (Vector / Custom design)
+        ctx.fillStyle = TYPE_COLORS[type] || '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Inner icon detail for non-sprite bubble types
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        if (type === BUBBLE_TYPES.SAKURA) {
+          ctx.fillText('🌸', 0, 1);
+        } else if (type === BUBBLE_TYPES.MINT) {
+          ctx.fillText('🌿', 0, 1);
+        } else if (type === BUBBLE_TYPES.VAPOR) {
+          ctx.fillText('♨️', 0, 1);
+        } else if (type === BUBBLE_TYPES.BOMB) {
+          ctx.fillText('💣', 0, 1);
+        }
+      }
+
+      // Bubble Gloss/Highlight Overlay
+      const grad = ctx.createRadialGradient(-radius * 0.3, -radius * 0.3, 1, 0, 0, radius);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.6)');
+      grad.addColorStop(0.5, 'rgba(255, 255, 255, 0)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.15)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function renderLauncherAndTrajectory() {
+      // Launcher Base
+      ctx.save();
+      ctx.translate(launcherPos.x, launcherPos.y);
+
+      // Wooden cannon stand
+      ctx.fillStyle = '#78350F';
+      ctx.beginPath();
+      ctx.arc(0, 10, 22, 0, Math.PI, false);
+      ctx.fill();
+
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(-18, 8, 36, 4);
+
+      // Cannon Barrel facing aimAngle
+      ctx.rotate(aimAngle + Math.PI / 2);
+      ctx.fillStyle = '#B45309';
+      ctx.fillRect(-12, -26, 24, 28);
+      ctx.fillStyle = '#D97706';
+      ctx.fillRect(-14, -28, 28, 6);
+
+      ctx.restore();
+
+      // Dotted Trajectory Line
+      if (gameState === 'PLAYING' && !flyingBubble) {
+        renderTrajectory();
+      }
+
+      // Next Bubble Preview & Current Launcher Bubble
+      if (currentShootingBubble) {
+        renderBubble(launcherPos.x, launcherPos.y, currentShootingBubble.type, BUBBLE_RADIUS);
+      }
+
+      // Next Bubble preview box at bottom right of capybara
+      const nextPos = { x: 125, y: 475 };
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 118, 110, 0.6)';
+      ctx.beginPath();
+      ctx.arc(nextPos.x, nextPos.y, 14, 0, Math.PI * 2);
+      ctx.fill();
+      renderBubble(nextPos.x, nextPos.y, nextShootingBubbleType, 11);
+      ctx.restore();
+
+      // Flying Bubble Rendering
+      if (flyingBubble) {
+        renderBubble(flyingBubble.x, flyingBubble.y, flyingBubble.type, BUBBLE_RADIUS);
+      }
+    }
+
+    function renderTrajectory() {
+      ctx.save();
+      ctx.lineWidth = 3;
+
+      let curX = launcherPos.x;
+      let curY = launcherPos.y;
+      let vx = Math.cos(aimAngle);
+      let vy = Math.sin(aimAngle);
+
+      const maxBounces = (boosterActive.GUIDE || isFever) ? 3 : 1;
+      const dots = (boosterActive.GUIDE || isFever) ? 40 : 16;
+
+      let step = 0;
+      let bounceCount = 0;
+
+      ctx.fillStyle = '#FDE68A';
+
+      while (step < dots && bounceCount <= maxBounces) {
+        curX += vx * 8;
+        curY += vy * 8;
+        step++;
+
+        // Bounce left/right walls
+        if (curX - BUBBLE_RADIUS <= PLAY_AREA.minX) {
+          curX = PLAY_AREA.minX + BUBBLE_RADIUS;
+          vx = -vx;
+          bounceCount++;
+        } else if (curX + BUBBLE_RADIUS >= PLAY_AREA.maxX) {
+          curX = PLAY_AREA.maxX - BUBBLE_RADIUS;
+          vx = -vx;
+          bounceCount++;
+        }
+
+        if (curY <= PLAY_AREA.topY) break;
+
+        // Draw dotted wave guide
+        const dotRadius = 3.5 * (1 - step / dots * 0.5);
+        ctx.beginPath();
+        ctx.arc(curX, curY, Math.max(1.5, dotRadius), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function renderSwimmingDucks() {
+      swimmingDucks.forEach(duck => {
+        ctx.save();
+        ctx.translate(duck.x, duck.y);
+        if (sprites.chars) {
+          const sw = sprites.chars.width / 2;
+          const sh = sprites.chars.height / 2;
+          ctx.drawImage(sprites.chars, 0, sh, sw, sh, -20, -20, 40, 40);
+        } else {
+          ctx.fillStyle = '#FACC15';
+          ctx.beginPath();
+          ctx.arc(0, 0, 16, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      });
+    }
+
+    function renderParticles() {
+      particles.forEach(p => {
+        ctx.save();
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+    }
+
+    function renderPopups() {
+      popups.forEach(pop => {
+        ctx.save();
+        ctx.globalAlpha = pop.alpha;
+        ctx.font = `900 ${Math.floor(18 * pop.scale)}px sans-serif`;
+        ctx.textAlign = 'center';
+
+        // Bold text stroke
+        ctx.strokeStyle = '#0F766E';
+        ctx.lineWidth = 4;
+        ctx.strokeText(pop.text, pop.x, pop.y);
+
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, pop.x, pop.y);
+
+        ctx.restore();
+      });
+    }
+
+    function renderHUD() {
+      // Upper HUD Banner (y: 0 - 138)
+      // Top Japanese Hinoki Banner Background Ribbon
+      ctx.save();
+
+      // Top Wood Banner Gradient
+      const bannerGrad = ctx.createLinearGradient(0, 0, 0, 100);
+      bannerGrad.addColorStop(0, '#EA580C'); // Orange top
+      bannerGrad.addColorStop(0.6, '#C2410C');
+      bannerGrad.addColorStop(1, '#9A3412');
+
+      ctx.fillStyle = bannerGrad;
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, 75);
+
+      // Gold Trim Line
+      ctx.fillStyle = '#FACC15';
+      ctx.fillRect(0, 72, LOGICAL_WIDTH, 4);
+
+      // Ribbon Decorative Stars / Badges
+      // Left STAGE badge
+      ctx.fillStyle = '#FFFBEB';
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('STAGE', 55, 25);
+      ctx.font = '900 20px sans-serif';
+      ctx.fillText(`${currentStage}`, 55, 48);
+
+      // Center SCORE Box Ribbon
+      ctx.fillStyle = 'rgba(254, 243, 199, 0.95)';
+      ctx.beginPath();
+      ctx.roundRect(110, 12, 140, 48, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#D97706';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#B45309';
+      ctx.font = '900 11px sans-serif';
+      ctx.fillText('SCORE', 180, 26);
+      ctx.fillStyle = '#78350F';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText(score.toLocaleString(), 180, 48);
+
+      // Right Coin Counter
+      ctx.fillStyle = 'rgba(15, 118, 110, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(260, 18, 85, 36, 18);
+      ctx.fill();
+      ctx.strokeStyle = '#FACC15';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Coin Icon
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(278, 36, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#B45309';
+      ctx.font = '900 11px sans-serif';
+      ctx.fillText('￥', 278, 40);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 14px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${coins}`, 294, 41);
+
+      // Goal Progress Bar Sub-panel (y: 80 - 106)
+      ctx.fillStyle = '#78350F';
+      ctx.beginPath();
+      ctx.roundRect(40, 80, 280, 24, 12);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFBEB';
+      ctx.font = '900 12px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`GOAL: ${collectedYuzu}/${targetYuzu}`, 52, 96);
+
+      // Progress bar fill
+      const progressRatio = Math.min(1.0, collectedYuzu / targetYuzu);
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.roundRect(150, 85, 160 * progressRatio, 14, 7);
+      ctx.fill();
+
+      // Rainbow FEVER Bar (y: 108 - 134)
+      const feverY = 110;
+      const feverWidth = 260;
+      const feverX = (LOGICAL_WIDTH - feverWidth) / 2;
+
+      // Rainbow bar background fill
+      const feverGrad = ctx.createLinearGradient(feverX, 0, feverX + feverWidth, 0);
+      feverGrad.addColorStop(0, '#EF4444');
+      feverGrad.addColorStop(0.2, '#F59E0B');
+      feverGrad.addColorStop(0.4, '#10B981');
+      feverGrad.addColorStop(0.6, '#3B82F6');
+      feverGrad.addColorStop(0.8, '#8B5CF6');
+      feverGrad.addColorStop(1, '#EC4899');
+
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.8)';
+      ctx.beginPath();
+      ctx.roundRect(feverX, feverY, feverWidth, 20, 10);
+      ctx.fill();
+
+      if (feverGauge > 0 || isFever) {
+        const fillW = isFever ? feverWidth : feverWidth * (feverGauge / 100);
+        ctx.fillStyle = feverGrad;
+        ctx.beginPath();
+        ctx.roundRect(feverX, feverY, fillW, 20, 10);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 3;
+      const feverText = isFever ? `FEVER TIME! (${Math.ceil(feverTimer)}s)` : 'FEVER!!';
+      ctx.strokeText(feverText, 180, feverY + 15);
+      ctx.fillText(feverText, 180, feverY + 15);
+
+      ctx.restore();
+    }
+
+    function renderBottomControls() {
+      // Bottom Panel (y: 530 - 640)
+      ctx.save();
+
+      // Dark Navy / Teal Gold frame
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(0, 530, LOGICAL_WIDTH, 110);
+      ctx.fillStyle = '#0F766E';
+      ctx.fillRect(0, 530, LOGICAL_WIDTH, 6);
+
+      // Gold Trim
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(0, 536, LOGICAL_WIDTH, 2);
+
+      // Draw 5 UI Buttons from sprites.ui (横5列透過スプライトシート)
+      // Indices: 0: GUIDE, 1: DUCK, 2: BOMB, 3: PAUSE, 4: SHOP
+      const btnSize = 52;
+
+      // PAUSE Button (Bottom Left, Column index 3)
+      renderUIButton(3, 20, 555, 42, 42);
+
+      // SHOP Button (Bottom Right, Column index 4)
+      renderUIButton(4, 298, 555, 42, 42);
+
+      // 3 Central Booster Round Buttons (GUIDE: col 0, DUCK: col 1, BOMB: col 2)
+      renderBoosterButton('GUIDE', 0, 78, 545, btnSize, BOOSTER_COSTS.GUIDE);
+      renderBoosterButton('DUCK', 1, 154, 545, btnSize, BOOSTER_COSTS.DUCK);
+      renderBoosterButton('BOMB', 2, 230, 545, btnSize, BOOSTER_COSTS.BOMB);
+
+      ctx.restore();
+    }
+
+    function renderUIButton(colIndex, dx, dy, dw, dh) {
+      if (sprites.ui) {
+        const sw = sprites.ui.width / 5;
+        const sh = sprites.ui.height;
+        ctx.drawImage(sprites.ui, colIndex * sw, 0, sw, sh, dx, dy, dw, dh);
+      } else {
+        // Fallback UI buttons
+        ctx.fillStyle = '#3B82F6';
+        ctx.beginPath();
+        ctx.roundRect(dx, dy, dw, dh, 10);
+        ctx.fill();
+      }
+    }
+
+    function renderBoosterButton(type, colIndex, dx, dy, size, cost) {
+      ctx.save();
+      // Draw standard UI button graphic
+      renderUIButton(colIndex, dx, dy, size, size);
+
+      // Label below button
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = boosterActive[type] ? '#FACC15' : '#FFFFFF';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 3;
+      ctx.strokeText(type, dx + size / 2, dy + size + 14);
+      ctx.fillText(type, dx + size / 2, dy + size + 14);
+
+      // Cost badge overlay
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(dx + size / 2 - 18, dy - 6, 36, 14, 7);
+      ctx.fill();
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '900 9px sans-serif';
+      ctx.fillText(`￥${cost}`, dx + size / 2, dy + 4);
+
+      ctx.restore();
+    }
+
+    function renderOverlays() {
+      if (gameState === 'START') {
+        renderModalBackdrop();
+
+        ctx.save();
+        ctx.fillStyle = '#FFFBEB';
+        ctx.textAlign = 'center';
+
+        ctx.font = '900 24px sans-serif';
+        ctx.strokeStyle = '#B45309';
+        ctx.lineWidth = 6;
+        ctx.strokeText('ぷかぷか！ゆず風呂パラダイス', 180, 180);
+        ctx.fillText('ぷかぷか！ゆず風呂パラダイス', 180, 180);
+
+        // Render Capybara & Trophy Graphic
+        if (sprites.chars) {
+          const sw = sprites.chars.width / 2;
+          const sh = sprites.chars.height / 2;
+          ctx.drawImage(sprites.chars, 0, 0, sw, sh, 70, 220, 100, 100);
+          // Golden tub trophy (bottom right of char sheet)
+          ctx.drawImage(sprites.chars, sw, sh, sw, sh, 190, 220, 100, 100);
+        }
+
+        // Start Button
+        renderPrimaryButton(180, 420, 200, 50, 'スタート！');
+
+        ctx.font = '900 14px sans-serif';
+        ctx.fillStyle = '#FDE68A';
+        ctx.fillText(`HIGH SCORE: ${highScore.toLocaleString()}`, 180, 500);
+
+        ctx.restore();
+      } else if (gameState === 'PAUSED') {
+        renderModalBackdrop();
+
+        ctx.save();
+        ctx.fillStyle = '#FFFBEB';
+        ctx.font = '900 26px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('PAUSED', 180, 240);
+
+        renderPrimaryButton(180, 320, 180, 46, '再開する');
+        renderPrimaryButton(180, 390, 180, 46, 'やり直す');
+
+        ctx.restore();
+      } else if (gameState === 'SHOP') {
+        renderModalBackdrop();
+
+        ctx.save();
+        ctx.fillStyle = '#FFFBEB';
+        ctx.font = '900 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('温泉ショップ', 180, 180);
+
+        // Shop Item 1: Coins Pack
+        ctx.fillStyle = 'rgba(15, 118, 110, 0.8)';
+        ctx.beginPath();
+        ctx.roundRect(50, 220, 260, 60, 12);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '900 14px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('ゆずコイン +500', 70, 255);
+        renderPrimaryButton(260, 250, 70, 32, '+500', '#10B981');
+
+        // Shop Item 2: Guide Booster
+        ctx.fillStyle = 'rgba(15, 118, 110, 0.8)';
+        ctx.beginPath();
+        ctx.roundRect(50, 300, 260, 60, 12);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '900 14px sans-serif';
+        ctx.fillText('GUIDEブースター', 70, 335);
+        renderPrimaryButton(260, 330, 70, 32, '￥50', '#F59E0B');
+
+        // Close Shop Button
+        renderPrimaryButton(180, 440, 160, 44, '閉じる', '#EF4444');
+
+        ctx.restore();
+      } else if (gameState === 'STAGE_CLEAR') {
+        renderModalBackdrop();
+
+        ctx.save();
+        ctx.textAlign = 'center';
+
+        ctx.font = '900 28px sans-serif';
+        ctx.fillStyle = '#FACC15';
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 6;
+        ctx.strokeText('STAGE CLEAR!', 180, 170);
+        ctx.fillText('STAGE CLEAR!', 180, 170);
+
+        // Draw Golden Yuzu Tub Trophy (sprites.chars bottom-right quadrant)
+        if (sprites.chars) {
+          const sw = sprites.chars.width / 2;
+          const sh = sprites.chars.height / 2;
+          ctx.drawImage(sprites.chars, sw, sh, sw, sh, 120, 200, 120, 120);
+        }
+
+        ctx.font = '900 16px sans-serif';
+        ctx.fillStyle = '#FFFBEB';
+        ctx.fillText(`SCORE: ${score.toLocaleString()}`, 180, 350);
+
+        renderPrimaryButton(180, 420, 200, 50, '次のステージへ！');
+
+        ctx.restore();
+      } else if (gameState === 'GAME_OVER') {
+        renderModalBackdrop();
+
+        ctx.save();
+        ctx.textAlign = 'center';
+
+        ctx.font = '900 28px sans-serif';
+        ctx.fillStyle = '#EF4444';
+        ctx.strokeStyle = '#451A03';
+        ctx.lineWidth = 6;
+        ctx.strokeText('GAME OVER', 180, 220);
+        ctx.fillText('GAME OVER', 180, 220);
+
+        ctx.font = '900 16px sans-serif';
+        ctx.fillStyle = '#FFFBEB';
+        ctx.fillText(`FINAL SCORE: ${score.toLocaleString()}`, 180, 300);
+
+        renderPrimaryButton(180, 390, 180, 48, 'もう一度遊ぶ');
+
+        ctx.restore();
+      }
+    }
+
+    function renderModalBackdrop() {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    }
+
+    function renderPrimaryButton(cx, cy, w, h, text, color = '#F59E0B') {
+      ctx.save();
+      const x = cx - w / 2;
+      const y = cy - h / 2;
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h / 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = 'rgba(0,0,0,0.4)';
+      ctx.shadowOffsetY = 2;
+      ctx.fillText(text, cx, cy);
+
+      ctx.restore();
+    }
+
+    // --- GAME LOOP & UPDATES ---
+    let lastTime = performance.now();
+
+    function gameLoop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      animTime += dt;
+
+      if (capybaraSquash > 0) {
+        capybaraSquash = Math.max(0, capybaraSquash - dt * 1.5);
+      }
+
+      if (gameState === 'PLAYING') {
+        updateFlyingBubble();
+        updateSwimmingDucks(dt);
+        updateParticles(dt);
+
+        // FEVER Timer countdown
+        if (isFever) {
+          feverTimer -= dt;
+          if (feverTimer <= 0) {
+            isFever = false;
+            feverGauge = 0;
+            prepareNextBubble();
+          }
+        }
+
+        // Booster guide timer countdown
+        if (boosterActive.GUIDE) {
+          guideTimer -= dt;
+          if (guideTimer <= 0) {
+            boosterActive.GUIDE = false;
+          }
+        }
+      }
+
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // --- INPUT HANDLING (TOUCH / MOUSE DRAG AIMING) ---
+    let isDragging = false;
+
+    function handlePointerDown(e) {
+      sound.init();
+      const pos = getCanvasCoords(e);
+
+      if (gameState === 'START') {
+        // Start button clicked
+        if (Math.hypot(pos.x - 180, pos.y - 420) < 100) {
+          score = 0;
+          initStage(1);
+          gameState = 'PLAYING';
+          sound.playPop();
+        }
+        return;
+      }
+
+      if (gameState === 'PAUSED') {
+        if (Math.hypot(pos.x - 180, pos.y - 320) < 90) {
+          gameState = 'PLAYING';
+        } else if (Math.hypot(pos.x - 180, pos.y - 390) < 90) {
+          score = 0;
+          initStage(currentStage);
+          gameState = 'PLAYING';
+        }
+        return;
+      }
+
+      if (gameState === 'SHOP') {
+        if (pos.x >= 225 && pos.x <= 295 && pos.y >= 234 && pos.y <= 266) {
+          coins += 500;
+          sound.playPop(500);
+        } else if (pos.x >= 225 && pos.x <= 295 && pos.y >= 314 && pos.y <= 346) {
+          useBooster('GUIDE');
+        } else if (Math.hypot(pos.x - 180, pos.y - 440) < 80) {
+          gameState = 'PLAYING';
+        }
+        return;
+      }
+
+      if (gameState === 'STAGE_CLEAR') {
+        if (Math.hypot(pos.x - 180, pos.y - 420) < 100) {
+          initStage(currentStage + 1);
+          gameState = 'PLAYING';
+        }
+        return;
+      }
+
+      if (gameState === 'GAME_OVER') {
+        if (Math.hypot(pos.x - 180, pos.y - 390) < 90) {
+          score = 0;
+          initStage(1);
+          gameState = 'PLAYING';
+        }
+        return;
+      }
+
+      if (gameState === 'PLAYING') {
+        // Check Bottom Buttons
+        // PAUSE Button
+        if (pos.x >= 20 && pos.x <= 62 && pos.y >= 555 && pos.y <= 597) {
+          gameState = 'PAUSED';
+          sound.playPop(300);
+          return;
+        }
+
+        // SHOP Button
+        if (pos.x >= 298 && pos.x <= 340 && pos.y >= 555 && pos.y <= 597) {
+          gameState = 'SHOP';
+          sound.playPop(300);
+          return;
+        }
+
+        // Booster 1: GUIDE
+        if (pos.x >= 78 && pos.x <= 130 && pos.y >= 545 && pos.y <= 597) {
+          useBooster('GUIDE');
+          return;
+        }
+
+        // Booster 2: DUCK
+        if (pos.x >= 154 && pos.x <= 206 && pos.y >= 545 && pos.y <= 597) {
+          useBooster('DUCK');
+          return;
+        }
+
+        // Booster 3: BOMB
+        if (pos.x >= 230 && pos.x <= 282 && pos.y >= 545 && pos.y <= 597) {
+          useBooster('BOMB');
+          return;
+        }
+
+        // Aiming in play area
+        if (pos.y < 530) {
+          isDragging = true;
+          updateAim(pos);
+        }
+      }
+    }
+
+    function handlePointerMove(e) {
+      if (!isDragging || gameState !== 'PLAYING') return;
+      const pos = getCanvasCoords(e);
+      updateAim(pos);
+    }
+
+    function handlePointerUp(e) {
+      if (isDragging && gameState === 'PLAYING') {
+        isDragging = false;
+        shootBubble();
+      }
+    }
+
+    function updateAim(pos) {
+      const dx = pos.x - launcherPos.x;
+      const dy = pos.y - launcherPos.y;
+
+      // Only aim upwards (clamp angle)
+      let angle = Math.atan2(dy, dx);
+      const minAngle = -Math.PI + 0.25; // Clamped left angle
+      const maxAngle = -0.25;           // Clamped right angle
+
+      if (angle < minAngle && angle > -Math.PI * 1.5) angle = minAngle;
+      if (angle > maxAngle || angle < -Math.PI * 1.5) angle = maxAngle;
+
+      aimAngle = angle;
+    }
+
+    // Attach Input Event Listeners
+    canvas.addEventListener('mousedown', handlePointerDown);
+    canvas.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('mouseup', handlePointerUp);
+
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      handlePointerDown(e);
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      handlePointerMove(e);
+    }, { passive: false });
+
+    window.addEventListener('touchend', (e) => {
+      handlePointerUp(e);
+    });
+
+    // --- INITIALIZATION ---
+    initStage(1);
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
