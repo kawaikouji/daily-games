@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>カラッと！ホットスナック大将</title>
+    <style>
+        body { margin: 0; background: #0F172A; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: sans-serif; }
+        canvas { background: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.5); image-rendering: pixelated; }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 360; canvas.height = 640;
+
+const assets = { bg: new Image(), chars: new Image(), ui: new Image() };
+let loaded = 0;
+const checkLoad = () => { if(++loaded === 3) init(); };
+assets.bg.src = './assets/bg.jpg'; assets.chars.src = './assets/chars.png'; assets.ui.src = './assets/ui.png';
+assets.bg.onload = assets.chars.onload = assets.ui.onload = checkLoad;
+
+let state = 'TITLE', score = 0, time = 60, fever = 0, combo = 1;
+const fryers = [ {p:0, t:0, s:'empty'}, {p:0, t:0, s:'empty'}, {p:0, t:0, s:'empty'}, {p:0, t:0, s:'empty'} ];
+
+function init() {
+    requestAnimationFrame(loop);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, 360, 640);
+    // Background
+    ctx.drawImage(assets.bg, 0, 0, 360, 640);
+    
+    // HUD
+    ctx.fillStyle = '#059669'; ctx.fillRect(0,0,360,112);
+    ctx.fillStyle = 'white'; ctx.font = '20px Arial';
+    ctx.fillText(`STAGE 1`, 20, 40);
+    ctx.fillText(`¥${score} / ¥3000`, 120, 40);
+    ctx.fillText(`${time.toFixed(1)}s`, 280, 40);
+
+    // Fryers
+    fryers.forEach((f, i) => {
+        const x = (i % 2) * 160 + 30;
+        const y = Math.floor(i / 2) * 120 + 300;
+        ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 4;
+        ctx.strokeRect(x, y, 140, 100);
+        if(f.s !== 'empty') {
+            ctx.fillStyle = f.t > 70 && f.t < 95 ? 'gold' : 'orange';
+            ctx.beginPath(); ctx.arc(x+70, y+50, 30, 0, Math.PI*2*(f.t/100)); ctx.stroke();
+            ctx.fillText(Math.floor(f.t)+'%', x+45, y+55);
+        }
+    });
+
+    // UI Buttons
+    for(let i=0; i<5; i++) {
+        ctx.drawImage(assets.ui, i*(assets.ui.width/5), 0, assets.ui.width/5, assets.ui.height, i*70+5, 530, 65, 65);
+    }
+}
+
+function update(dt) {
+    if(state === 'PLAYING') {
+        time -= dt;
+        fryers.forEach(f => { if(f.s !== 'empty') f.t += 0.5; });
+    }
+}
+
+let lastTime = performance.now();
+function loop(now) {
+    const dt = (now - lastTime) / 1000;
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (360 / rect.width);
+    const y = (e.clientY - rect.top) * (640 / rect.height);
+    
+    if(y > 530) {
+        const btn = Math.floor(x / 72);
+        if(btn < 3) fryers[0].s = 'cooking'; // Simple logic
+    }
+});
+</script>
+</body>
+</html>
