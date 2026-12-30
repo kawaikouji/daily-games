@@ -1,0 +1,1390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>トントン！年越しそば職人</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      background-color: #0F172A;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+      touch-action: none;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 400px;
+      max-height: 711px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      background-color: #000;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-container">
+  <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+(() => {
+  // --- CANVAS & SYSTEM SETUP ---
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  
+  const LOGICAL_W = 360;
+  const LOGICAL_H = 640;
+  
+  let scaleRatio = 1;
+  
+  function resizeCanvas() {
+    const container = document.getElementById('game-container');
+    const rect = container.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    
+    canvas.width = LOGICAL_W * dpr;
+    canvas.height = LOGICAL_H * dpr;
+    
+    scaleRatio = dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // --- AUDIO SYSTEM (Web Audio API) ---
+  class SoundManager {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+    }
+    
+    init() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    }
+    
+    playTone(freq, type, duration, vol = 0.3) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+      } catch (e) {}
+    }
+    
+    playChop() {
+      if (!this.ctx || this.muted) return;
+      try {
+        // Wooden chop sound ("Ton!")
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(320, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(80, this.ctx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.5, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.08);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.08);
+      } catch(e) {}
+    }
+
+    playSwoosh() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const bufferSize = this.ctx.sampleRate * 0.05;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1200, this.ctx.currentTime);
+        filter.Q.setValueAtTime(3, this.ctx.currentTime);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.05);
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start();
+      } catch(e) {}
+    }
+
+    playPerfect() {
+      this.playChop();
+      setTimeout(() => this.playTone(880, 'sine', 0.1, 0.25), 20);
+      setTimeout(() => this.playTone(1320, 'sine', 0.15, 0.25), 60);
+    }
+
+    playGood() {
+      this.playChop();
+      setTimeout(() => this.playTone(660, 'sine', 0.08, 0.2), 20);
+    }
+
+    playMiss() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(150, this.ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(70, this.ctx.currentTime + 0.2);
+        gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.2);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.2);
+      } catch(e) {}
+    }
+
+    playFever() {
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((f, i) => {
+        setTimeout(() => this.playTone(f, 'sine', 0.2, 0.3), i * 70);
+      });
+    }
+
+    playClear() {
+      const notes = [440, 554.37, 659.25, 880, 1108.73];
+      notes.forEach((f, i) => {
+        setTimeout(() => this.playTone(f, 'triangle', 0.25, 0.35), i * 100);
+      });
+    }
+  }
+
+  const sound = new SoundManager();
+
+  // --- ASSET LOADER WITH CHROMA KEY ---
+  function processChromaKey(img) {
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = img.width;
+    tempCanvas.height = img.height;
+    const tempCtx = tempCanvas.getContext('2d');
+    tempCtx.drawImage(img, 0, 0);
+    
+    let imgData;
+    try {
+      imgData = tempCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+    } catch (e) {
+      return img; // CORS fallback
+    }
+    
+    const data = imgData.data;
+    const w = tempCanvas.width;
+    const h = tempCanvas.height;
+    
+    // Corner pixel key color check
+    const bgR = data[0], bgG = data[1], bgB = data[2], bgA = data[3];
+    if (bgA === 0) return img; // Already transparent
+
+    const visited = new Uint8Array(w * h);
+    const queue = [];
+    
+    // Push outer edges
+    for (let x = 0; x < w; x++) { queue.push(x, 0); queue.push(x, h - 1); }
+    for (let y = 1; y < h - 1; y++) { queue.push(0, y); queue.push(w - 1, y); }
+    
+    while (queue.length > 0) {
+      const y = queue.pop();
+      const x = queue.pop();
+      const idx = y * w + x;
+      if (visited[idx]) continue;
+      visited[idx] = 1;
+      
+      const p = idx * 4;
+      const r = data[p], g = data[p+1], b = data[p+2];
+      const dist = Math.sqrt((r - bgR)**2 + (g - bgG)**2 + (b - bgB)**2);
+      
+      if (dist < 60 || (r > 240 && g > 240 && b > 240)) {
+        data[p + 3] = 0; // Alpha 0
+        
+        if (x > 0 && !visited[idx - 1]) queue.push(x - 1, y);
+        if (x < w - 1 && !visited[idx + 1]) queue.push(x + 1, y);
+        if (y > 0 && !visited[idx - w]) queue.push(x, y - 1);
+        if (y < h - 1 && !visited[idx + w]) queue.push(x, y + 1);
+      }
+    }
+    
+    tempCtx.putImageData(imgData, 0, 0);
+    return tempCanvas;
+  }
+
+  const assets = {
+    bg: { img: null, loaded: false },
+    chars: { img: null, loaded: false },
+    ui: { img: null, loaded: false }
+  };
+
+  function loadAssets() {
+    const loadImg = (src, key, applyChroma = false) => {
+      const img = new Image();
+      img.crossOrigin = 'Anonymous';
+      img.onload = () => {
+        assets[key].img = applyChroma ? processChromaKey(img) : img;
+        assets[key].loaded = true;
+      };
+      img.onerror = () => {
+        assets[key].loaded = false;
+      };
+      img.src = src;
+    };
+
+    loadImg('./assets/bg.jpg', 'bg', false);
+    loadImg('./assets/chars.png', 'chars', true);
+    loadImg('./assets/ui.png', 'ui', true);
+  }
+
+  loadAssets();
+
+  // --- GAME STATE & VARIABLES ---
+  const STATE = {
+    TITLE: 0,
+    PLAYING: 1,
+    PAUSED: 2,
+    SHOP: 3,
+    STAGE_CLEAR: 4,
+    GAME_OVER: 5
+  };
+
+  let gameState = STATE.TITLE;
+
+  // Saved Data
+  let highScore = parseInt(localStorage.getItem('toshikoshi_soba_highscore') || '0', 10);
+  let coins = parseInt(localStorage.getItem('toshikoshi_soba_coins') || '150', 10);
+  let boosterCount = {
+    slow: parseInt(localStorage.getItem('toshikoshi_soba_slow') || '2', 10),
+    auto: parseInt(localStorage.getItem('toshikoshi_soba_auto') || '1', 10),
+    tempura: parseInt(localStorage.getItem('toshikoshi_soba_tempura') || '3', 10)
+  };
+
+  function saveData() {
+    localStorage.setItem('toshikoshi_soba_highscore', highScore);
+    localStorage.setItem('toshikoshi_soba_coins', coins);
+    localStorage.setItem('toshikoshi_soba_slow', boosterCount.slow);
+    localStorage.setItem('toshikoshi_soba_auto', boosterCount.auto);
+    localStorage.setItem('toshikoshi_soba_tempura', boosterCount.tempura);
+  }
+
+  // Gameplay Vars
+  let currentStage = 1;
+  let score = 0;
+  let targetCuts = 20;
+  let cutsDone = 0;
+  let timeLeft = 45.0;
+  let combo = 0;
+  let feverGauge = 0; // 0..100
+  let isFever = false;
+  let feverTimer = 0;
+  
+  // Active Boosters
+  let slowTimer = 0;
+  let autoCutsRemaining = 0;
+  let autoCutCooldown = 0;
+
+  // Board & Knife mechanics
+  let knifeX = 130;
+  let knifeDir = 1;
+  let knifeSpeed = 160;
+  let knifeYOffset = 0; // Chop animation offset
+  let guideLines = [];
+  let slicedNoodles = [];
+  
+  // Visual Effects
+  let particles = [];
+  let floatingTexts = [];
+  let screenShake = 0;
+  let chefAnim = 0; // 0: idle, 1: cheer, 2: slice
+  let chefAnimTimer = 0;
+  let tempuraInBowl = 2; // count of tempura in right counter bowl
+
+  // Dough board positioning
+  const DOUGH_X_START = 125;
+  const DOUGH_X_END = 325;
+  const DOUGH_Y = 385;
+  const DOUGH_W = 200;
+  const DOUGH_H = 95;
+
+  function initStage(stageNum) {
+    currentStage = stageNum;
+    cutsDone = 0;
+    
+    if (stageNum === 1) {
+      targetCuts = 20;
+      timeLeft = 45.0;
+      knifeSpeed = 150;
+    } else if (stageNum === 2) {
+      targetCuts = 35;
+      timeLeft = 50.0;
+      knifeSpeed = 190;
+    } else {
+      targetCuts = 50 + (stageNum - 3) * 15;
+      timeLeft = 55.0;
+      knifeSpeed = 220 + (stageNum - 3) * 15;
+    }
+
+    knifeX = DOUGH_X_START + 10;
+    knifeDir = 1;
+    combo = 0;
+    feverGauge = 0;
+    isFever = false;
+    feverTimer = 0;
+    slowTimer = 0;
+    autoCutsRemaining = 0;
+    slicedNoodles = [];
+    particles = [];
+    floatingTexts = [];
+    
+    spawnDoughGuides();
+  }
+
+  function spawnDoughGuides() {
+    guideLines = [];
+    const count = 5;
+    const spacing = DOUGH_W / (count + 1);
+    for (let i = 1; i <= count; i++) {
+      guideLines.push({
+        x: DOUGH_X_START + i * spacing,
+        cut: false
+      });
+    }
+  }
+
+  function getRankText(comboVal) {
+    if (comboVal >= 15) return { name: '極上!', mult: 3.0, color: '#EF4444' };
+    if (comboVal >= 10) return { name: '特上', mult: 2.0, color: '#F59E0B' };
+    if (comboVal >= 5)  return { name: '上', mult: 1.5, color: '#10B981' };
+    return { name: '並', mult: 1.0, color: '#3B82F6' };
+  }
+
+  // --- INPUT HANDLING ---
+  function triggerCut() {
+    sound.init();
+    if (gameState !== STATE.PLAYING) return;
+
+    knifeYOffset = 18; // Chop down animation
+    chefAnim = 2;
+    chefAnimTimer = 0.15;
+
+    // FEVER Mode auto-perfect logic
+    if (isFever) {
+      let uncut = guideLines.find(g => !g.cut);
+      if (!uncut) {
+        spawnDoughGuides();
+        uncut = guideLines[0];
+      }
+      applyCutHit(uncut, 0, true);
+      return;
+    }
+
+    // Normal Distance Check
+    let closest = null;
+    let minDist = 999;
+    guideLines.forEach(g => {
+      if (!g.cut) {
+        let d = Math.abs(knifeX - g.x);
+        if (d < minDist) {
+          minDist = d;
+          closest = g;
+        }
+      }
+    });
+
+    if (closest && minDist <= 22) {
+      if (minDist <= 8) {
+        applyCutHit(closest, minDist, false, 'PERFECT');
+      } else {
+        applyCutHit(closest, minDist, false, 'GOOD');
+      }
+    } else {
+      // MISS
+      applyCutHit(null, minDist, false, 'MISS');
+    }
+  }
+
+  function applyCutHit(guide, dist, forceFever = false, typeOverride = null) {
+    const rankInfo = getRankText(combo);
+
+    if (typeOverride === 'MISS' && !forceFever) {
+      combo = 0;
+      timeLeft = Math.max(0, timeLeft - 2.0);
+      screenShake = 12;
+      sound.playMiss();
+      
+      addFloatingText(knifeX, DOUGH_Y - 20, 'MISS! -2.0s', '#EF4444', 18);
+      return;
+    }
+
+    let cutType = forceFever ? 'PERFECT' : typeOverride;
+    
+    if (guide) {
+      guide.cut = true;
+    }
+    
+    cutsDone++;
+    
+    // Sliced noodle visual
+    slicedNoodles.push({
+      x: knifeX - 12,
+      y: DOUGH_Y + 10,
+      alpha: 1.0
+    });
+
+    // Spawn Particles
+    for (let i = 0; i < 8; i++) {
+      particles.push({
+        x: knifeX,
+        y: DOUGH_Y + 30,
+        vx: (Math.random() - 0.5) * 120,
+        vy: -Math.random() * 100 - 40,
+        color: Math.random() > 0.5 ? '#FDE68A' : '#FFFFFF',
+        size: Math.random() * 4 + 2,
+        life: 0.4
+      });
+    }
+
+    if (cutType === 'PERFECT') {
+      combo++;
+      const feverBoost = isFever ? 3.0 : 1.0;
+      const pts = Math.round(300 * rankInfo.mult * feverBoost);
+      score += pts;
+      feverGauge = Math.min(100, feverGauge + 14);
+      sound.playPerfect();
+
+      addFloatingText(knifeX, DOUGH_Y - 30, `PERFECT! +${pts}`, '#FBBF24', 20);
+      addFloatingText(knifeX, DOUGH_Y - 10, `${rankInfo.name} x${rankInfo.mult.toFixed(1)}!`, rankInfo.color, 14);
+
+      // Sparkles
+      for (let i = 0; i < 6; i++) {
+        particles.push({
+          x: knifeX + (Math.random() - 0.5) * 30,
+          y: DOUGH_Y - 10 + (Math.random() - 0.5) * 30,
+          vx: (Math.random() - 0.5) * 60,
+          vy: (Math.random() - 0.5) * 60,
+          color: '#F59E0B',
+          size: Math.random() * 5 + 3,
+          life: 0.5,
+          sparkle: true
+        });
+      }
+    } else {
+      // GOOD
+      const feverBoost = isFever ? 3.0 : 1.0;
+      const pts = Math.round(150 * rankInfo.mult * feverBoost);
+      score += pts;
+      feverGauge = Math.min(100, feverGauge + 8);
+      sound.playGood();
+
+      addFloatingText(knifeX, DOUGH_Y - 25, `GOOD! +${pts}`, '#10B981', 18);
+    }
+
+    // Check if fever triggered
+    if (feverGauge >= 100 && !isFever) {
+      triggerFeverMode();
+    }
+
+    // Check dough completion
+    if (guideLines.every(g => g.cut)) {
+      addFloatingText(225, DOUGH_Y - 50, '完成！', '#EC4899', 24);
+      setTimeout(() => {
+        spawnDoughGuides();
+      }, 120);
+    }
+
+    // Check Stage Clear
+    if (cutsDone >= targetCuts) {
+      if (score > highScore) {
+        highScore = score;
+      }
+      coins += 100 + currentStage * 20;
+      saveData();
+      sound.playClear();
+      gameState = STATE.STAGE_CLEAR;
+    }
+  }
+
+  function triggerFeverMode() {
+    isFever = true;
+    feverTimer = 8.0;
+    feverGauge = 100;
+    chefAnim = 1;
+    sound.playFever();
+    addFloatingText(180, 200, '神業 FEVER!!', '#F43F5E', 28);
+  }
+
+  function addFloatingText(x, y, text, color, size) {
+    floatingTexts.push({
+      x: x,
+      y: y,
+      text: text,
+      color: color,
+      size: size,
+      alpha: 1.0,
+      vy: -35
+    });
+  }
+
+  // --- CONTROLS / CLICK DETECTION ---
+  function handleInput(px, py) {
+    sound.init();
+
+    if (gameState === STATE.TITLE) {
+      initStage(1);
+      gameState = STATE.PLAYING;
+      return;
+    }
+
+    if (gameState === STATE.STAGE_CLEAR) {
+      // Next stage button
+      if (py >= 480 && py <= 540 && px >= 80 && px <= 280) {
+        initStage(currentStage + 1);
+        gameState = STATE.PLAYING;
+      }
+      return;
+    }
+
+    if (gameState === STATE.GAME_OVER) {
+      // Retry button
+      if (py >= 480 && py <= 540 && px >= 80 && px <= 280) {
+        initStage(1);
+        score = 0;
+        gameState = STATE.PLAYING;
+      }
+      return;
+    }
+
+    if (gameState === STATE.PAUSED) {
+      // Resume button
+      if (py >= 280 && py <= 330 && px >= 100 && px <= 260) {
+        gameState = STATE.PLAYING;
+      } else if (py >= 350 && py <= 400 && px >= 100 && px <= 260) {
+        initStage(currentStage);
+        gameState = STATE.PLAYING;
+      }
+      return;
+    }
+
+    if (gameState === STATE.SHOP) {
+      // Shop overlay buttons
+      if (py >= 220 && py <= 270) {
+        // Buy SLOW
+        if (coins >= 80) { coins -= 80; boosterCount.slow++; saveData(); sound.playGood(); }
+      } else if (py >= 280 && py <= 330) {
+        // Buy AUTO
+        if (coins >= 120) { coins -= 120; boosterCount.auto++; saveData(); sound.playGood(); }
+      } else if (py >= 340 && py <= 390) {
+        // Buy TEMPURA
+        if (coins >= 100) { coins -= 100; boosterCount.tempura++; saveData(); sound.playGood(); }
+      } else if (py >= 420 && py <= 470) {
+        // Close Shop
+        gameState = STATE.PLAYING;
+      }
+      return;
+    }
+
+    if (gameState === STATE.PLAYING) {
+      // Header Small Buttons: PAUSE (col 3) & SHOP (col 4)
+      if (py >= 8 && py <= 38) {
+        if (px >= 285 && px <= 318) {
+          gameState = STATE.PAUSED;
+          return;
+        }
+        if (px >= 322 && px <= 355) {
+          gameState = STATE.SHOP;
+          return;
+        }
+      }
+
+      // Bottom Booster Buttons
+      // SLOW button (col 0) at x=65, y=580, r=26
+      let dSlow = Math.hypot(px - 65, py - 580);
+      if (dSlow <= 28) {
+        useSlowBooster();
+        return;
+      }
+
+      // AUTO button (col 1) at x=250, y=580, r=26
+      let dAuto = Math.hypot(px - 250, py - 580);
+      if (dAuto <= 28) {
+        useAutoBooster();
+        return;
+      }
+
+      // TEMPURA button (col 2) at x=305, y=580, r=26
+      let dTempura = Math.hypot(px - 305, py - 580);
+      if (dTempura <= 28) {
+        useTempuraBooster();
+        return;
+      }
+
+      // Main Big CUT! Button or Cutting Area Tap
+      let dCut = Math.hypot(px - 180, py - 580);
+      if (dCut <= 42 || (py >= 120 && py <= 520)) {
+        triggerCut();
+      }
+    }
+  }
+
+  function useSlowBooster() {
+    if (boosterCount.slow > 0 && slowTimer <= 0) {
+      boosterCount.slow--;
+      slowTimer = 8.0;
+      saveData();
+      sound.playGood();
+      addFloatingText(65, 540, 'SLOW ON!', '#3B82F6', 16);
+    }
+  }
+
+  function useAutoBooster() {
+    if (boosterCount.auto > 0 && autoCutsRemaining <= 0) {
+      boosterCount.auto--;
+      autoCutsRemaining = 8;
+      saveData();
+      sound.playGood();
+      addFloatingText(250, 540, 'AUTO ON!', '#10B981', 16);
+    }
+  }
+
+  function useTempuraBooster() {
+    if (boosterCount.tempura > 0) {
+      boosterCount.tempura--;
+      tempuraInBowl = Math.min(4, tempuraInBowl + 1);
+      score += 1000;
+      feverGauge = Math.min(100, feverGauge + 40);
+      saveData();
+      sound.playPerfect();
+      addFloatingText(305, 540, '+1000 特大海老天!', '#EF4444', 16);
+      if (feverGauge >= 100 && !isFever) triggerFeverMode();
+    }
+  }
+
+  // Pointer & Key Event Listeners
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * (LOGICAL_W / rect.width);
+    const py = (e.clientY - rect.top) * (LOGICAL_H / rect.height);
+    handleInput(px, py);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (gameState === STATE.PLAYING) {
+        triggerCut();
+      } else if (gameState === STATE.TITLE) {
+        initStage(1);
+        gameState = STATE.PLAYING;
+      }
+    }
+  });
+
+  // --- GAME UPDATE LOOP ---
+  let lastTime = performance.now();
+
+  function update(dt) {
+    if (gameState !== STATE.PLAYING) return;
+
+    // Time countdown
+    timeLeft -= dt;
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      sound.playMiss();
+      gameState = STATE.GAME_OVER;
+      return;
+    }
+
+    // FEVER gauge countdown
+    if (isFever) {
+      feverTimer -= dt;
+      feverGauge = (feverTimer / 8.0) * 100;
+      if (feverTimer <= 0) {
+        isFever = false;
+        feverGauge = 0;
+      }
+    }
+
+    // Slow booster countdown
+    if (slowTimer > 0) {
+      slowTimer -= dt;
+    }
+
+    // AUTO Booster cutting logic
+    if (autoCutsRemaining > 0) {
+      autoCutCooldown -= dt;
+      if (autoCutCooldown <= 0) {
+        autoCutCooldown = 0.14;
+        autoCutsRemaining--;
+        let targetGuide = guideLines.find(g => !g.cut);
+        if (!targetGuide) {
+          spawnDoughGuides();
+          targetGuide = guideLines[0];
+        }
+        knifeX = targetGuide.x;
+        triggerCut();
+      }
+    }
+
+    // Move Knife
+    let currentSpeed = knifeSpeed * (slowTimer > 0 ? 0.6 : 1.0);
+    if (isFever) currentSpeed *= 1.3;
+
+    knifeX += knifeDir * currentSpeed * dt;
+    if (knifeX >= DOUGH_X_END) {
+      knifeX = DOUGH_X_END;
+      knifeDir = -1;
+    } else if (knifeX <= DOUGH_X_START) {
+      knifeX = DOUGH_X_START;
+      knifeDir = 1;
+    }
+
+    // Knife Y chop reset
+    if (knifeYOffset > 0) {
+      knifeYOffset = Math.max(0, knifeYOffset - 120 * dt);
+    }
+
+    // Screen Shake decay
+    if (screenShake > 0) {
+      screenShake = Math.max(0, screenShake - 30 * dt);
+    }
+
+    // Chef animation decay
+    if (chefAnimTimer > 0) {
+      chefAnimTimer -= dt;
+      if (chefAnimTimer <= 0 && !isFever) {
+        chefAnim = 0;
+      }
+    }
+
+    // Particles update
+    for (let i = particles.length - 1; i >= 0; i--) {
+      let p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 200 * dt; // gravity
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // Floating texts update
+    for (let i = floatingTexts.length - 1; i >= 0; i--) {
+      let ft = floatingTexts[i];
+      ft.y += ft.vy * dt;
+      ft.alpha -= 1.2 * dt;
+      if (ft.alpha <= 0) floatingTexts.splice(i, 1);
+    }
+  }
+
+  // --- RENDERERS & HELPERS ---
+  function drawSpriteQuadrant(imgObj, quadIndex, dx, dy, dw, dh) {
+    if (!imgObj.loaded || !imgObj.img) return false;
+    const img = imgObj.img;
+    const sw = img.width / 2;
+    const sh = img.height / 2;
+    let sx = (quadIndex % 2) * sw;
+    let sy = Math.floor(quadIndex / 2) * sh;
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    return true;
+  }
+
+  function drawUIButton(colIdx, dx, dy, dw, dh) {
+    if (!assets.ui.loaded || !assets.ui.img) return false;
+    const img = assets.ui.img;
+    const bw = img.width / 5;
+    const bh = img.height;
+    ctx.drawImage(img, colIdx * bw, 0, bw, bh, dx, dy, dw, dh);
+    return true;
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+    ctx.save();
+    if (screenShake > 0) {
+      let rx = (Math.random() - 0.5) * screenShake;
+      let ry = (Math.random() - 0.5) * screenShake;
+      ctx.translate(rx, ry);
+    }
+
+    // 1. BACKGROUND
+    if (assets.bg.loaded && assets.bg.img) {
+      ctx.drawImage(assets.bg.img, 0, 0, LOGICAL_W, LOGICAL_H);
+    } else {
+      // Fallback Warm Shoji / Wood Room Background
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+      ctx.fillStyle = '#FDE68A';
+      ctx.globalAlpha = 0.15;
+      ctx.fillRect(20, 120, 320, 180);
+      ctx.globalAlpha = 1.0;
+    }
+
+    // 2. COUNTER & CRAFTSMAN AREA (y: 120 - 310)
+    drawCraftsmanArea();
+
+    // 3. CUTTING BOARD PLAY AREA (y: 315 - 520)
+    drawCuttingBoardArea();
+
+    // 4. TOP HUD & RIBBONS (y: 0 - 118)
+    drawTopHUD();
+
+    // 5. BOTTOM CONTROLS PANEL (y: 520 - 640)
+    drawBottomPanel();
+
+    // 6. PARTICLES & FLOATING TEXTS
+    drawEffects();
+
+    // 7. OVERLAYS (Title, Pause, Shop, Clear, Game Over)
+    drawOverlays();
+
+    ctx.restore();
+  }
+
+  // --- AREA DRAWING FUNCTIONS ---
+  function drawCraftsmanArea() {
+    // Counter shelf / Noren backdrop decor
+    ctx.fillStyle = '#1E3A8A'; // Noren blue
+    ctx.fillRect(30, 122, 300, 18);
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#1E3A8A' : '#1D4ED8';
+      ctx.fillRect(35 + i * 58, 140, 54, 25);
+    }
+
+    // Master Chef Sprite (chars quad 0 = TL)
+    let chefY = 175;
+    if (chefAnim === 1 || isFever) {
+      chefY += Math.sin(Date.now() * 0.012) * 5; // bounce
+    } else if (chefAnim === 2) {
+      chefY += 3; // slice nod
+    }
+    
+    if (!drawSpriteQuadrant(assets.chars, 0, 130, chefY, 100, 100)) {
+      // Vector Fallback Chef
+      ctx.fillStyle = '#3B82F6';
+      ctx.beginPath();
+      ctx.arc(180, chefY + 40, 35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('職人', 180, chefY + 45);
+    }
+
+    // Soba Bowl Sprite (chars quad 2 = BL) at right counter
+    let rank = getRankText(combo);
+    ctx.save();
+    // Bowl rank aura glow
+    ctx.shadowColor = rank.color;
+    ctx.shadowBlur = combo > 5 ? 15 : 0;
+    
+    if (!drawSpriteQuadrant(assets.chars, 2, 260, 210, 80, 80)) {
+      // Vector Fallback Bowl
+      ctx.fillStyle = '#DC2626';
+      ctx.beginPath();
+      ctx.arc(300, 250, 30, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(285, 230, 30, 12);
+    }
+    ctx.restore();
+
+    // Rank Tag below bowl
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(270, 282, 60, 18);
+    ctx.strokeStyle = rank.color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(270, 282, 60, 18);
+    ctx.fillStyle = rank.color;
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(rank.name, 300, 295);
+
+    // Steam particles rising from bowl
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+    let timeAcc = Date.now() * 0.003;
+    for (let i = 0; i < 3; i++) {
+      let sx = 285 + i * 12 + Math.sin(timeAcc + i) * 4;
+      let sy = 215 - ((timeAcc * 20 + i * 15) % 25);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3 + i, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Combo Counter Badge
+    if (combo > 1) {
+      ctx.save();
+      ctx.fillStyle = '#F59E0B';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.5;
+      ctx.font = 'italic bold 18px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.strokeText(`COMBO ${combo}!`, 345, 205);
+      ctx.fillText(`COMBO ${combo}!`, 345, 205);
+      ctx.restore();
+    }
+  }
+
+  function drawCuttingBoardArea() {
+    // Hinoki Cutting Board Base (#FDE68A)
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillRect(30, 345, 300, 165);
+    ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(30, 345, 300, 165);
+
+    // Wood Grain lines
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.35;
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.moveTo(30, 365 + i * 30);
+      ctx.lineTo(330, 365 + i * 30);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+
+    // Slices noodles already cut on left
+    ctx.fillStyle = '#B45309';
+    slicedNoodles.forEach(sn => {
+      ctx.fillRect(sn.x, sn.y, 2, 70);
+    });
+
+    // Folded Dough Block (#D6B485)
+    ctx.fillStyle = '#D6B485';
+    ctx.fillRect(DOUGH_X_START, DOUGH_Y, DOUGH_W, DOUGH_H);
+    ctx.strokeStyle = '#A16207';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(DOUGH_X_START, DOUGH_Y, DOUGH_W, DOUGH_H);
+
+    // Soba Dough texture lines
+    ctx.strokeStyle = '#C2410C';
+    ctx.globalAlpha = 0.2;
+    for (let x = DOUGH_X_START + 10; x < DOUGH_X_END; x += 12) {
+      ctx.beginPath();
+      ctx.moveTo(x, DOUGH_Y);
+      ctx.lineTo(x, DOUGH_Y + DOUGH_H);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+
+    // Glowing Golden Cut Guidelines
+    guideLines.forEach(g => {
+      if (!g.cut) {
+        let glow = Math.sin(Date.now() * 0.01) * 0.3 + 0.7;
+        ctx.strokeStyle = `rgba(251, 191, 36, ${glow})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(g.x, DOUGH_Y - 5);
+        ctx.lineTo(g.x, DOUGH_Y + DOUGH_H + 5);
+        ctx.stroke();
+
+        // Target Concentric Circles on guide
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(g.x, DOUGH_Y + DOUGH_H / 2, 7, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        // Cut groove mark
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(g.x, DOUGH_Y);
+        ctx.lineTo(g.x, DOUGH_Y + DOUGH_H);
+        ctx.stroke();
+      }
+    });
+
+    // Soba Knife Sprite (chars quad 1 = TR)
+    let knifeY = DOUGH_Y - 45 + knifeYOffset;
+    ctx.save();
+    if (isFever) {
+      // Golden trail afterimage
+      ctx.globalAlpha = 0.4;
+      drawSpriteQuadrant(assets.chars, 1, knifeX - 30, knifeY - 5, 55, 55);
+      ctx.globalAlpha = 1.0;
+    }
+    
+    if (!drawSpriteQuadrant(assets.chars, 1, knifeX - 22, knifeY, 55, 55)) {
+      // Vector Fallback Knife
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillRect(knifeX - 5, knifeY, 10, 45);
+      ctx.fillStyle = '#78350F';
+      ctx.fillRect(knifeX - 4, knifeY + 45, 8, 20);
+    }
+    ctx.restore();
+
+    // FEVER Aura Effect around Cutting Board
+    if (isFever) {
+      ctx.strokeStyle = `hsl(${(Date.now() / 5) % 360}, 100%, 50%)`;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(28, 343, 304, 169);
+    }
+  }
+
+  function drawTopHUD() {
+    // Title Ribbon Header Banner
+    ctx.fillStyle = '#DC2626';
+    ctx.fillRect(60, 4, 240, 26);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(60, 4, 240, 26);
+
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('✨ トントン！年越しそば職人 ✨', 180, 22);
+
+    // Header Small Action Buttons (PAUSE & SHOP)
+    if (!drawUIButton(3, 285, 8, 32, 32)) {
+      ctx.fillStyle = '#8B5CF6'; ctx.beginPath(); ctx.arc(301, 24, 14, 0, Math.PI*2); ctx.fill();
+    }
+    if (!drawUIButton(4, 322, 8, 32, 32)) {
+      ctx.fillStyle = '#F97316'; ctx.beginPath(); ctx.arc(338, 24, 14, 0, Math.PI*2); ctx.fill();
+    }
+
+    // Main HUD Container Ribbon (y: 36 - 88)
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(15, 38, 330, 48);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(15, 38, 330, 48);
+
+    // Left Badge: STAGE {n}
+    ctx.fillStyle = '#DC2626';
+    ctx.fillRect(22, 44, 75, 36);
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('STAGE', 59, 58);
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`${currentStage}`, 59, 74);
+
+    // Center Gold Pill: SCORE & CUTS
+    ctx.fillStyle = '#FBBF24';
+    ctx.fillRect(105, 44, 150, 36);
+    ctx.fillStyle = '#78350F';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('SCORE', 180, 55);
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(score.toLocaleString(), 180, 73);
+
+    // Target Cuts Counter overlay
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(`CUTS: ${cutsDone}/${targetCuts}`, 180, 35);
+
+    // Right Badge: TIME
+    ctx.fillStyle = '#1E3A8A';
+    ctx.fillRect(263, 44, 75, 36);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('TIME', 300, 55);
+    ctx.fillStyle = timeLeft < 10 ? '#EF4444' : '#FFF';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(`${timeLeft.toFixed(1)}s`, 300, 73);
+
+    // FEVER!! Rainbow Bar (y: 92 - 114)
+    ctx.fillStyle = '#1E293B';
+    ctx.fillRect(50, 92, 260, 20);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(50, 92, 260, 20);
+
+    // Rainbow fill gradient
+    if (feverGauge > 0) {
+      let grad = ctx.createLinearGradient(50, 0, 310, 0);
+      grad.addColorStop(0, '#EC4899');
+      grad.addColorStop(0.5, '#F59E0B');
+      grad.addColorStop(1, '#3B82F6');
+      ctx.fillStyle = grad;
+      ctx.fillRect(52, 94, (256 * (feverGauge / 100)), 16);
+    }
+
+    // Feather Wings on FEVER bar
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(isFever ? '🔥 FEVER MODE!! 🔥' : 'FEVER!!', 180, 106);
+  }
+
+  function drawBottomPanel() {
+    // Dark Navy Panel with Gold Border (y: 520 - 640)
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 520, LOGICAL_W, 120);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 520, LOGICAL_W, 120);
+
+    // Center Big CUT! Button
+    ctx.save();
+    let cutBtnPulse = Math.sin(Date.now() * 0.008) * 2;
+    ctx.fillStyle = '#F59E0B';
+    ctx.beginPath();
+    ctx.arc(180, 580, 38 + cutBtnPulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFF';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('CUT!', 180, 587);
+    ctx.restore();
+
+    // Booster 0: SLOW (x=65, y=580)
+    if (!drawUIButton(0, 39, 554, 52, 52)) {
+      ctx.fillStyle = '#3B82F6'; ctx.beginPath(); ctx.arc(65, 580, 26, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#FFF'; ctx.font = 'bold 10px sans-serif'; ctx.fillText('SLOW', 65, 584);
+    }
+    drawBadge(65 + 18, 580 - 18, boosterCount.slow);
+
+    // Booster 1: AUTO (x=250, y=580)
+    if (!drawUIButton(1, 224, 554, 52, 52)) {
+      ctx.fillStyle = '#10B981'; ctx.beginPath(); ctx.arc(250, 580, 26, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#FFF'; ctx.font = 'bold 10px sans-serif'; ctx.fillText('AUTO', 250, 584);
+    }
+    drawBadge(250 + 18, 580 - 18, boosterCount.auto);
+
+    // Booster 2: TEMPURA (x=305, y=580)
+    if (!drawUIButton(2, 279, 554, 52, 52)) {
+      ctx.fillStyle = '#EF4444'; ctx.beginPath(); ctx.arc(305, 580, 26, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#FFF'; ctx.font = 'bold 9px sans-serif'; ctx.fillText('TEMPURA', 305, 584);
+    }
+    drawBadge(305 + 18, 580 - 18, boosterCount.tempura);
+  }
+
+  function drawBadge(x, y, count) {
+    ctx.fillStyle = '#DC2626';
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFF';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${count}`, x, y + 3.5);
+  }
+
+  function drawEffects() {
+    // Render Particles
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life * 2);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Render Floating Texts
+    floatingTexts.forEach(ft => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, ft.alpha);
+      ctx.fillStyle = ft.color;
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 3;
+      ctx.font = `bold ${ft.size}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.strokeText(ft.text, ft.x, ft.y);
+      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.restore();
+    });
+  }
+
+  function drawOverlays() {
+    if (gameState === STATE.TITLE) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      ctx.fillStyle = '#FBBF24';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('トントン！年越しそば職人', 180, 200);
+
+      // Hero Chef Graphic (chars quad 0 = TL)
+      drawSpriteQuadrant(assets.chars, 0, 120, 230, 120, 120);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(`🏆 HI-SCORE: ${highScore.toLocaleString()}`, 180, 380);
+      ctx.fillText(`🪙 COINS: ${coins}`, 180, 405);
+
+      let pulse = Math.sin(Date.now() * 0.006) * 0.2 + 0.8;
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = '#10B981';
+      ctx.fillRect(60, 450, 240, 50);
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('画面をタップして開店！', 180, 482);
+      ctx.globalAlpha = 1.0;
+    } else if (gameState === STATE.STAGE_CLEAR) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      ctx.fillStyle = '#FBBF24';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🎉 STAGE CLEAR! 🎉', 180, 180);
+
+      // Golden Trophy Sprite (chars quad 3 = BR)
+      if (!drawSpriteQuadrant(assets.chars, 3, 120, 210, 120, 120)) {
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath(); ctx.arc(180, 270, 40, 0, Math.PI * 2); ctx.fill();
+      }
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '16px sans-serif';
+      ctx.fillText(`スコア: ${score.toLocaleString()}`, 180, 360);
+      ctx.fillText(`報酬: +${100 + currentStage * 20} 🪙`, 180, 390);
+
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(80, 480, 200, 50);
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('次のステージへ', 180, 512);
+    } else if (gameState === STATE.GAME_OVER) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      ctx.fillStyle = '#EF4444';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('閉店（時間切れ）', 180, 220);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '16px sans-serif';
+      ctx.fillText(`最終スコア: ${score.toLocaleString()}`, 180, 310);
+      ctx.fillText(`カット数: ${cutsDone} / ${targetCuts}`, 180, 340);
+
+      ctx.fillStyle = '#3B82F6';
+      ctx.fillRect(80, 480, 200, 50);
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('もう一度挑戦', 180, 512);
+    } else if (gameState === STATE.PAUSED) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('一時停止', 180, 220);
+
+      ctx.fillStyle = '#10B981';
+      ctx.fillRect(100, 280, 160, 45);
+      ctx.fillStyle = '#FFF';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText('再開する', 180, 308);
+
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(100, 350, 160, 45);
+      ctx.fillStyle = '#FFF';
+      ctx.fillText('やり直す', 180, 378);
+    } else if (gameState === STATE.SHOP) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+      ctx.fillStyle = '#F97316';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🛒 職人道具屋', 180, 160);
+
+      ctx.fillStyle = '#FFF';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(`所持コイン: ${coins} 🪙`, 180, 190);
+
+      // Buy SLOW
+      ctx.fillStyle = '#1E293B'; ctx.fillRect(40, 220, 280, 48);
+      ctx.fillStyle = '#3B82F6'; ctx.fillRect(230, 228, 80, 32);
+      ctx.fillStyle = '#FFF'; ctx.font = '13px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('🐌 SLOWブースター', 55, 250);
+      ctx.textAlign = 'center'; ctx.fillText('80 🪙', 270, 249);
+
+      // Buy AUTO
+      ctx.fillStyle = '#1E293B'; ctx.fillRect(40, 280, 280, 48);
+      ctx.fillStyle = '#10B981'; ctx.fillRect(230, 288, 80, 32);
+      ctx.fillStyle = '#FFF'; ctx.textAlign = 'left';
+      ctx.fillText('⚔️ AUTOブースター', 55, 310);
+      ctx.textAlign = 'center'; ctx.fillText('120 🪙', 270, 309);
+
+      // Buy TEMPURA
+      ctx.fillStyle = '#1E293B'; ctx.fillRect(40, 340, 280, 48);
+      ctx.fillStyle = '#EF4444'; ctx.fillRect(230, 348, 80, 32);
+      ctx.fillStyle = '#FFF'; ctx.textAlign = 'left';
+      ctx.fillText('🍤 大海老天追加', 55, 370);
+      ctx.textAlign = 'center'; ctx.fillText('100 🪙', 270, 369);
+
+      // Close Button
+      ctx.fillStyle = '#64748B'; ctx.fillRect(100, 420, 160, 45);
+      ctx.fillStyle = '#FFF'; ctx.font = 'bold 16px sans-serif';
+      ctx.fillText('閉じる', 180, 448);
+    }
+  }
+
+  // --- MAIN LOOP ---
+  function gameLoop(now) {
+    let dt = (now - lastTime) / 1000;
+    if (dt > 0.05) dt = 0.05; // clamp delta
+    lastTime = now;
+
+    update(dt);
+    render();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
