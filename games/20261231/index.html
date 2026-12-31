@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>鉄壁！シャットアウトGK</title>
+    <style>
+        body { margin: 0; background: #0F172A; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: none; font-family: sans-serif; }
+        canvas { background: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.5); image-rendering: pixelated; }
+    </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = 360, H = 640;
+canvas.width = W; canvas.height = H;
+
+const assets = {
+    bg: new Image(), chars: new Image(), ui: new Image()
+};
+let loaded = 0;
+const totalAssets = 3;
+function checkLoad() { if(++loaded === totalAssets) gameLoop(); }
+assets.bg.onload = checkLoad; assets.chars.onload = checkLoad; assets.ui.onload = checkLoad;
+assets.bg.src = './assets/bg.jpg';
+assets.chars.src = './assets/chars.png';
+assets.ui.src = './assets/ui.png';
+
+let state = 'PLAYING', score = 0, saves = 0, hearts = 3, fever = 0;
+const zones = [{x:88, y:225}, {x:272, y:225}, {x:180, y:315}, {x:88, y:420}, {x:272, y:420}];
+
+function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // Background
+    if(assets.bg.complete) ctx.drawImage(assets.bg, 0, 0, W, H);
+    
+    // HUD
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, W, 138);
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = 'bold 20px Arial';
+    ctx.fillText(`STAGE 1`, 20, 40);
+    ctx.fillText(`SAVES: ${saves}`, 140, 40);
+    ctx.fillText(`SCORE: ${score}`, 250, 40);
+    
+    // Fever Bar
+    ctx.fillStyle = '#333';
+    ctx.fillRect(50, 100, 260, 20);
+    ctx.fillStyle = '#F472B6';
+    ctx.fillRect(50, 100, 260 * (fever/100), 20);
+
+    // UI Buttons
+    if(assets.ui.complete) {
+        const bw = W/5;
+        for(let i=0; i<5; i++) {
+            ctx.drawImage(assets.ui, i*(assets.ui.width/5), 0, assets.ui.width/5, assets.ui.height, i*bw, 540, bw, 100);
+        }
+    }
+}
+
+function gameLoop() {
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+canvas.addEventListener('touchstart', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const tx = (e.touches[0].clientX - rect.left) * (W / rect.width);
+    const ty = (e.touches[0].clientY - rect.top) * (H / rect.height);
+    
+    // Simple zone hit detection
+    zones.forEach((z, i) => {
+        if(Math.hypot(tx - z.x, ty - z.y) < 50) {
+            saves++;
+            score += 300;
+            fever = Math.min(100, fever + 16);
+        }
+    });
+});
+</script>
+</body>
+</html>
