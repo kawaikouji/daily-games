@@ -1,0 +1,1505 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ピョンッと！大吉おみくじ2027</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0F172A;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #canvas-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 480px;
+      max-height: 853px;
+      aspect-ratio: 9 / 16;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      box-shadow: 0 0 30px rgba(0,0,0,0.8);
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #0F172A;
+    }
+  </style>
+</head>
+<body>
+
+<div id="canvas-container">
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+</div>
+
+<script>
+// ==========================================
+// 1. ASSET LOADER & CHROMA-KEY HELPER
+// ==========================================
+const ASSETS = {
+  bg: loadSprite('./assets/bg.jpg', false),
+  chars: loadSprite('./assets/chars.png', true),
+  ui: loadSprite('./assets/ui.png', true)
+};
+
+function loadSprite(src, isChromaKey) {
+  const img = new Image();
+  const obj = { img: img, loaded: false, canvas: null };
+  img.crossOrigin = 'Anonymous';
+  img.onload = () => {
+    if (!isChromaKey) {
+      obj.loaded = true;
+      return;
+    }
+    // Perform flood fill chroma-keying for outer white background
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const imgData = ctx.getImageData(0, 0, c.width, c.height);
+    const data = imgData.data;
+    const w = c.width, h = c.height;
+
+    const startR = data[0], startG = data[1], startB = data[2], startA = data[3];
+    // Check if top-left is white-ish background
+    if (startA > 0 && startR > 210 && startG > 210 && startB > 210) {
+      const visited = new Uint8Array(w * h);
+      const queue = [0, w - 1, (h - 1) * w, w * h - 1];
+      for (let q of queue) visited[q] = 1;
+
+      let head = 0;
+      while (head < queue.length) {
+        const idx = queue[head++];
+        const px = idx % w;
+        const py = Math.floor(idx / w);
+        const pi = idx * 4;
+
+        data[pi + 3] = 0; // Transparent
+
+        const neighbors = [];
+        if (px > 0) neighbors.push(idx - 1);
+        if (px < w - 1) neighbors.push(idx + 1);
+        if (py > 0) neighbors.push(idx - w);
+        if (py < h - 1) neighbors.push(idx + w);
+
+        for (let n of neighbors) {
+          if (!visited[n]) {
+            visited[n] = 1;
+            const npi = n * 4;
+            const dr = data[npi] - startR;
+            const dg = data[npi + 1] - startG;
+            const db = data[npi + 2] - startB;
+            const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+            if (dist < 65) {
+              queue.push(n);
+            }
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+    obj.canvas = c;
+    obj.loaded = true;
+  };
+  img.onerror = () => {
+    // Fallback if asset missing
+    obj.loaded = false;
+  };
+  img.src = src;
+  return obj;
+}
+
+// Helper to draw sliced sprite safely
+function drawSlicedSprite(ctx, assetObj, sx, sy, sw, sh, dx, dy, dw, dh) {
+  if (assetObj.loaded) {
+    const source = assetObj.canvas || assetObj.img;
+    ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+  }
+}
+
+function drawFullSprite(ctx, assetObj, dx, dy, dw, dh) {
+  if (assetObj.loaded) {
+    const source = assetObj.canvas || assetObj.img;
+    ctx.drawImage(source, dx, dy, dw, dh);
+  }
+}
+
+// ==========================================
+// 2. AUDIO SYNTHESIZER (WEB AUDIO API)
+// ==========================================
+class SoundFX {
+  constructor() {
+    this.ctx = null;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playPin() {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(800 + Math.random() * 400, this.ctx.currentTime);
+    gain.gain.setValueAtTime(0.15, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.12);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.12);
+  }
+  playSun() {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(900, this.ctx.currentTime + 0.3);
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.35);
+  }
+  playSlot(type) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    if (type === 'daikichi') {
+      // High festive chime
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((freq, idx) => {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sine';
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(0, this.ctx.currentTime + idx * 0.08);
+        g.gain.linearRampToValueAtTime(0.25, this.ctx.currentTime + idx * 0.08 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + idx * 0.08 + 0.4);
+        o.connect(g);
+        g.connect(this.ctx.destination);
+        o.start(this.ctx.currentTime + idx * 0.08);
+        o.stop(this.ctx.currentTime + idx * 0.08 + 0.4);
+      });
+    } else if (type === 'kyo') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, this.ctx.currentTime);
+      osc.frequency.linearRampToValueAtTime(90, this.ctx.currentTime + 0.25);
+      gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      osc.stop(this.ctx.currentTime + 0.25);
+    } else {
+      // Normal slot sound
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(523.25, this.ctx.currentTime);
+      osc.frequency.linearRampToValueAtTime(659.25, this.ctx.currentTime + 0.15);
+      gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.15);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      osc.stop(this.ctx.currentTime + 0.15);
+    }
+  }
+  playFever() {
+    if (!this.ctx) return;
+    const notes = [440, 554.37, 659.25, 880];
+    notes.forEach((freq, idx) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.2, this.ctx.currentTime + idx * 0.06);
+      g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + idx * 0.06 + 0.3);
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start(this.ctx.currentTime + idx * 0.06);
+      o.stop(this.ctx.currentTime + idx * 0.06 + 0.3);
+    });
+  }
+  playClick() {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(600, this.ctx.currentTime);
+    gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.05);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.05);
+  }
+  playClear() {
+    if (!this.ctx) return;
+    const tune = [523.25, 659.25, 783.99, 1046.50, 1318.51];
+    tune.forEach((freq, idx) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.2, this.ctx.currentTime + idx * 0.1);
+      g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + idx * 0.1 + 0.5);
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start(this.ctx.currentTime + idx * 0.1);
+      o.stop(this.ctx.currentTime + idx * 0.1 + 0.5);
+    });
+  }
+}
+const sound = new SoundFX();
+
+// ==========================================
+// 3. GAME ENGINE & LOGIC
+// ==========================================
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const DPR = window.devicePixelRatio || 1;
+function setupCanvasScaling() {
+  const container = document.getElementById('canvas-container');
+  const rect = container.getBoundingClientRect();
+  canvas.width = 360 * DPR;
+  canvas.height = 640 * DPR;
+  ctx.scale(DPR, DPR);
+}
+setupCanvasScaling();
+window.addEventListener('resize', setupCanvasScaling);
+
+// Game States
+const STATE = {
+  TITLE: 0,
+  PLAYING: 1,
+  PAUSED: 2,
+  SHOP: 3,
+  CLEAR: 4,
+  GAMEOVER: 5
+};
+let gameState = STATE.TITLE;
+
+// Saved Data
+let score = 0;
+let highScore = parseInt(localStorage.getItem('omikuji2027_highscore') || '0');
+let coins = parseInt(localStorage.getItem('omikuji2027_coins') || '100');
+let currentStage = 1;
+let ballsRemaining = 12;
+
+// Inventory
+let boosters = {
+  multi: 2,
+  luck: 2,
+  magnet: 2
+};
+
+// Booster Active Timers
+let luckTimer = 0;
+let magnetTimer = 0;
+let multiNextDrop = false;
+
+// Fever System
+let feverGauge = 0; // 0 to 100
+let isFever = false;
+let feverTimer = 0;
+
+// Mascot Bobbing Animation
+let sheepBob = 0;
+let sheepJoyTimer = 0;
+
+// Dropper physics
+let dropperX = 180;
+let dropperDir = 1;
+let dropperSpeed = 110; // px/sec
+
+// Entities
+let balls = [];
+let pins = [];
+let sunBumpers = [];
+let emaBlock = { x: 180, y: 380, vx: 60, w: 60, h: 14 };
+let particles = [];
+let popups = [];
+
+// Constants & Geometry
+const BOARD_X1 = 30;
+const BOARD_X2 = 330;
+const BOARD_WIDTH = 300;
+const BOARD_TOP = 208;
+const BOARD_BOTTOM = 472;
+const SLOT_Y = 474;
+const SLOT_HEIGHT = 60;
+
+// Slot Definitions
+const SLOTS = [
+  { name: '凶', mult: 0, color: '#7E22CE', border: '#A855F7', pattern: '凶' },
+  { name: '小吉', mult: 1, color: '#0284C7', border: '#38BDF8', pattern: '小' },
+  { name: '大吉', mult: 5, color: '#DC2626', border: '#FBBF24', pattern: '大' },
+  { name: '中吉', mult: 2, color: '#E11D48', border: '#FB7185', pattern: '中' },
+  { name: '小吉', mult: 1, color: '#0D9488', border: '#2DD4BF', pattern: '小' }
+];
+
+// Setup Pins Grid based on Stage
+function initPins() {
+  pins = [];
+  sunBumpers = [];
+
+  const rows = currentStage === 1 ? 8 : 10;
+  const startY = BOARD_TOP + 35;
+  const rowSpacing = (BOARD_BOTTOM - startY - 30) / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const isOdd = r % 2 === 1;
+    const cols = isOdd ? 8 : 9;
+    const margin = isOdd ? 50 : 40;
+    const colSpacing = (360 - margin * 2) / (cols - 1);
+
+    for (let c = 0; c < cols; c++) {
+      const px = margin + c * colSpacing;
+      const py = startY + r * rowSpacing;
+
+      // Leave center clear for Sun Bumper
+      const distToCenter = Math.hypot(px - 180, py - 330);
+      if (distToCenter < 38) continue;
+
+      pins.push({
+        x: px,
+        y: py,
+        r: 5,
+        type: (r + c) % 2 === 0 ? 'red' : 'white',
+        hitTimer: 0
+      });
+    }
+  }
+
+  // Central Sun Bumper(s)
+  if (currentStage >= 3) {
+    sunBumpers.push({ x: 120, y: 320, r: 24, hitTimer: 0 });
+    sunBumpers.push({ x: 240, y: 320, r: 24, hitTimer: 0 });
+  } else {
+    sunBumpers.push({ x: 180, y: 330, r: 24, hitTimer: 0 });
+  }
+}
+
+function startStage(stageNum) {
+  currentStage = stageNum;
+  score = 0;
+  ballsRemaining = stageNum === 1 ? 12 : stageNum === 2 ? 14 : 16;
+  dropperSpeed = stageNum >= 3 ? 180 : 110;
+  feverGauge = 0;
+  isFever = false;
+  feverTimer = 0;
+  luckTimer = 0;
+  magnetTimer = 0;
+  multiNextDrop = false;
+  balls = [];
+  particles = [];
+  popups = [];
+  initPins();
+  gameState = STATE.PLAYING;
+}
+
+// Stage Requirements
+function getStageGoal(stage) {
+  if (stage === 1) return 3000;
+  if (stage === 2) return 7500;
+  return 14000 + (stage - 3) * 6000;
+}
+
+// Drop Ball Action
+function dropBall() {
+  sound.init();
+  if (gameState !== STATE.PLAYING) return;
+  if (ballsRemaining <= 0) return;
+
+  ballsRemaining--;
+
+  const spawnCount = multiNextDrop ? 3 : 1;
+  multiNextDrop = false;
+
+  for (let i = 0; i < spawnCount; i++) {
+    const offsetX = (i - (spawnCount - 1) / 2) * 14;
+    balls.push({
+      x: Math.max(BOARD_X1 + 15, Math.min(BOARD_X2 - 15, dropperX + offsetX)),
+      y: 195,
+      vx: (Math.random() - 0.5) * 30,
+      vy: Math.random() * 20 + 20,
+      r: 9,
+      points: 0,
+      splitCooldown: 0,
+      stuckFrames: 0,
+      trail: []
+    });
+  }
+
+  sound.playClick();
+}
+
+// Spawns particles
+function createParticles(x, y, count, color) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 120 + 40;
+    particles.push({
+      x: x,
+      y: y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: Math.random() * 5 + 3,
+      color: color || '#FBBF24',
+      life: 1.0,
+      decay: Math.random() * 1.5 + 1.0
+    });
+  }
+}
+
+// Add Popups
+function createPopup(x, y, text, color) {
+  popups.push({
+    x: x,
+    y: y,
+    text: text,
+    color: color || '#FFF',
+    scale: 0.2,
+    alpha: 1.0,
+    life: 1.0
+  });
+}
+
+// Activate Boosters
+function useBooster(type) {
+  sound.init();
+  if (gameState !== STATE.PLAYING) return;
+
+  if (type === 'multi') {
+    if (boosters.multi > 0 && !multiNextDrop) {
+      boosters.multi--;
+      multiNextDrop = true;
+      sound.playClick();
+      createPopup(180, 560, "3連玉チャージ!", "#38BDF8");
+    }
+  } else if (type === 'luck') {
+    if (boosters.luck > 0 && luckTimer <= 0) {
+      boosters.luck--;
+      luckTimer = 8.0;
+      sound.playClick();
+      createPopup(180, 560, "大吉モードON!", "#22C55E");
+    }
+  } else if (type === 'magnet') {
+    if (boosters.magnet > 0 && magnetTimer <= 0) {
+      boosters.magnet--;
+      magnetTimer = 6.0;
+      sound.playClick();
+      createPopup(180, 560, "大吉マグネット!", "#EF4444");
+    }
+  }
+}
+
+// ==========================================
+// 4. PHYSICS & UPDATE LOOP
+// ==========================================
+let lastTime = performance.now();
+
+function update(dt) {
+  sheepBob += dt * 3;
+  if (sheepJoyTimer > 0) sheepJoyTimer -= dt;
+
+  if (gameState !== STATE.PLAYING) return;
+
+  // Timers update
+  if (luckTimer > 0) luckTimer -= dt;
+  if (magnetTimer > 0) magnetTimer -= dt;
+
+  if (isFever) {
+    feverTimer -= dt;
+    if (feverTimer <= 0) {
+      isFever = false;
+      feverGauge = 0;
+    }
+  }
+
+  // Dropper Movement
+  dropperX += dropperDir * dropperSpeed * dt;
+  if (dropperX > BOARD_X2 - 20) {
+    dropperX = BOARD_X2 - 20;
+    dropperDir = -1;
+  } else if (dropperX < BOARD_X1 + 20) {
+    dropperX = BOARD_X1 + 20;
+    dropperDir = 1;
+  }
+
+  // Moving Ema Block (Stage 2+)
+  if (currentStage >= 2) {
+    emaBlock.x += emaBlock.vx * dt;
+    if (emaBlock.x > 260 || emaBlock.x < 100) {
+      emaBlock.vx *= -1;
+    }
+  }
+
+  // Visual timers
+  pins.forEach(p => { if (p.hitTimer > 0) p.hitTimer -= dt * 5; });
+  sunBumpers.forEach(b => { if (b.hitTimer > 0) b.hitTimer -= dt * 4; });
+
+  // Physics Sub-stepping (2 sub-steps)
+  const subSteps = 2;
+  const subDt = dt / subSteps;
+
+  for (let step = 0; step < subSteps; step++) {
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i];
+
+      if (b.splitCooldown > 0) b.splitCooldown -= subDt;
+
+      // Gravity & Velocity
+      const gravity = 520;
+      b.vy += gravity * subDt;
+
+      // Magnet attraction towards Daikichi slot (Slot 2, center x=180)
+      if (magnetTimer > 0) {
+        const targetX = 180;
+        const dx = targetX - b.x;
+        b.vx += dx * 2.5 * subDt;
+      }
+
+      // Position update
+      b.x += b.vx * subDt;
+      b.y += b.vy * subDt;
+
+      // Record Trail
+      if (step === 0) {
+        b.trail.push({ x: b.x, y: b.y });
+        if (b.trail.length > 8) b.trail.shift();
+      }
+
+      // Wall Collisions
+      if (b.x - b.r < BOARD_X1) {
+        b.x = BOARD_X1 + b.r;
+        b.vx = Math.abs(b.vx) * 0.75 + Math.random() * 10;
+      } else if (b.x + b.r > BOARD_X2) {
+        b.x = BOARD_X2 - b.r;
+        b.vx = -Math.abs(b.vx) * 0.75 - Math.random() * 10;
+      }
+
+      // Anti-stuck check
+      const speedSq = b.vx * b.vx + b.vy * b.vy;
+      if (speedSq < 100) {
+        b.stuckFrames++;
+        if (b.stuckFrames > 40) {
+          b.vx += (Math.random() - 0.5) * 60;
+          b.vy += 40;
+          b.stuckFrames = 0;
+        }
+      } else {
+        b.stuckFrames = 0;
+      }
+
+      // Collisions with Pins
+      pins.forEach(p => {
+        const dx = b.x - p.x;
+        const dy = b.y - p.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = b.r + p.r;
+
+        if (dist < minDist && dist > 0) {
+          // Overlap resolution
+          const nx = dx / dist;
+          const ny = dy / dist;
+          b.x = p.x + nx * minDist;
+          b.y = p.y + ny * minDist;
+
+          // Bounce velocity
+          const dot = b.vx * nx + b.vy * ny;
+          const k = 1.68; // restitution
+          b.vx = (b.vx - k * dot * nx) + (Math.random() - 0.5) * 15;
+          b.vy = (b.vy - k * dot * ny);
+
+          p.hitTimer = 1.0;
+          b.points += 50;
+
+          // Fever gauge gain
+          if (!isFever) {
+            feverGauge = Math.min(100, feverGauge + 1.2);
+            if (feverGauge >= 100) {
+              isFever = true;
+              feverTimer = 10.0;
+              sound.playFever();
+              createPopup(180, 240, "ご利益 FEVER!!", "#F59E0B");
+            }
+          }
+
+          sound.playPin();
+          createParticles(p.x, p.y, 3, p.type === 'red' ? '#EF4444' : '#FFFFFF');
+        }
+      });
+
+      // Collisions with Sun Bumpers (Multi-ball Gimmick)
+      sunBumpers.forEach(s => {
+        const dx = b.x - s.x;
+        const dy = b.y - s.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = b.r + s.r;
+
+        if (dist < minDist && dist > 0) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          b.x = s.x + nx * minDist;
+          b.y = s.y + ny * minDist;
+
+          const dot = b.vx * nx + b.vy * ny;
+          b.vx = (b.vx - 2.2 * dot * nx);
+          b.vy = (b.vy - 2.2 * dot * ny);
+
+          s.hitTimer = 1.0;
+          b.points += 200;
+
+          // Split ball into 2 if total under cap and cooldown clear
+          if (balls.length < 24 && b.splitCooldown <= 0) {
+            b.splitCooldown = 0.6;
+            sound.playSun();
+            createParticles(s.x, s.y, 16, '#FBBF24');
+            createPopup(s.x, s.y - 20, "太陽マルチボール! SPLIT!", "#F59E0B");
+
+            balls.push({
+              x: b.x + 10,
+              y: b.y - 5,
+              vx: -b.vx * 0.8 + (Math.random() - 0.5) * 40,
+              vy: -Math.abs(b.vy) * 0.8,
+              r: 9,
+              points: b.points,
+              splitCooldown: 0.6,
+              stuckFrames: 0,
+              trail: []
+            });
+          }
+        }
+      });
+
+      // Collision with Moving Ema Block (Stage 2+)
+      if (currentStage >= 2) {
+        if (b.x > emaBlock.x - emaBlock.w/2 && b.x < emaBlock.x + emaBlock.w/2 &&
+            b.y > emaBlock.y - emaBlock.h/2 && b.y < emaBlock.y + emaBlock.h/2) {
+          b.vy = -Math.abs(b.vy) * 0.8;
+          b.vx += emaBlock.vx * 0.5;
+          b.points += 100;
+          sound.playPin();
+        }
+      }
+
+      // Check entering Bottom Slots (y >= SLOT_Y)
+      if (b.y >= SLOT_Y) {
+        const slotWidth = BOARD_WIDTH / 5;
+        const slotIdx = Math.floor((b.x - BOARD_X1) / slotWidth);
+        const clampedIdx = Math.max(0, Math.min(4, slotIdx));
+        
+        let slot = SLOTS[clampedIdx];
+
+        // LUCK booster / FEVER mode transforms 凶 slot to 大吉/超大吉
+        let mult = slot.mult;
+        let isDaikichi = (clampedIdx === 2);
+        let slotName = slot.name;
+
+        if (clampedIdx === 0 && (luckTimer > 0 || isFever)) {
+          mult = isFever ? 8 : 5;
+          slotName = isFever ? '超大吉' : '大吉';
+          isDaikichi = true;
+        } else if (isFever) {
+          mult *= 3;
+        }
+
+        const feverMult = isFever ? 3 : 1;
+        const gainedScore = Math.floor((b.points + 100) * (mult > 0 ? mult : 0.5) * feverMult);
+
+        score += gainedScore;
+        coins += Math.floor(gainedScore / 50);
+
+        if (isDaikichi || mult >= 5) {
+          sound.playSlot('daikichi');
+          sheepJoyTimer = 1.2;
+          feverGauge = Math.min(100, feverGauge + 20);
+          createParticles(b.x, SLOT_Y, 25, '#FBBF24');
+          createPopup(b.x, SLOT_Y - 30, `${slotName} ×${mult}! +${gainedScore}`, "#EF4444");
+        } else if (mult === 0) {
+          sound.playSlot('kyo');
+          createPopup(b.x, SLOT_Y - 30, "凶... +0", "#A855F7");
+        } else {
+          sound.playSlot('normal');
+          createPopup(b.x, SLOT_Y - 30, `${slotName} +${gainedScore}`, "#38BDF8");
+        }
+
+        // Remove ball
+        balls.splice(i, 1);
+      }
+    }
+  }
+
+  // Update Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= p.decay * dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update Popups
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    p.y -= 30 * dt;
+    p.life -= dt;
+    if (p.scale < 1.0) p.scale += dt * 4;
+    if (p.life <= 0) popups.splice(i, 1);
+  }
+
+  // Save High score
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('omikuji2027_highscore', highScore);
+  }
+  localStorage.setItem('omikuji2027_coins', coins);
+
+  // Check Stage Clear / Game Over
+  if (ballsRemaining <= 0 && balls.length === 0) {
+    setTimeout(() => {
+      if (gameState === STATE.PLAYING) {
+        const goal = getStageGoal(currentStage);
+        if (score >= goal) {
+          gameState = STATE.CLEAR;
+          sound.playClear();
+        } else {
+          gameState = STATE.GAMEOVER;
+        }
+      }
+    }, 600);
+  }
+}
+
+// ==========================================
+// 5. RENDERING PIPELINE (CANVAS 2D)
+// ==========================================
+function render() {
+  ctx.clearRect(0, 0, 360, 640);
+
+  // 1. Full Background Image (bg.jpg)
+  if (ASSETS.bg.loaded) {
+    drawFullSprite(ctx, ASSETS.bg, 0, 0, 360, 640);
+  } else {
+    // Gradient Fallback
+    const grad = ctx.createLinearGradient(0, 0, 0, 640);
+    grad.addColorStop(0, '#38BDF8');
+    grad.addColorStop(0.5, '#FB923C');
+    grad.addColorStop(1, '#FDE047');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 360, 640);
+  }
+
+  // 2. Top Header Title & Banner
+  renderHeaderBanner();
+
+  // 3. HUD Bar
+  renderHUD();
+
+  // 4. Torii Gate & Sheep Mascot Area (y: 110 ~ 205)
+  renderToriiAndMascot();
+
+  // 5. Pin Board Framework (y: 208 ~ 472)
+  renderPinBoard();
+
+  // 6. Slots (y: 474 ~ 534)
+  renderSlots();
+
+  // 7. Bottom Control Panel & Boosters (y: 536 ~ 640)
+  renderBottomControls();
+
+  // 8. Popups & Particle Effects
+  renderParticlesAndPopups();
+
+  // 9. Modal Overlays (Title, Pause, Shop, Clear, Game Over)
+  renderModals();
+}
+
+// Top Ribbon Banner Title
+function renderHeaderBanner() {
+  ctx.save();
+  // Arched festive Japanese title
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  
+  // Decorative cloud & sparkle background
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 4;
+
+  ctx.fillStyle = '#FBBF24';
+  ctx.strokeStyle = '#78350F';
+  ctx.lineWidth = 4;
+
+  ctx.font = '900 19px "Hiragino Kaku Gothic ProN", sans-serif';
+  ctx.strokeText("✨ ピョンッと！ ✨", 180, 22);
+  ctx.fillText("✨ ピョンッと！ ✨", 180, 22);
+
+  ctx.font = '900 23px "Hiragino Kaku Gothic ProN", sans-serif';
+  ctx.fillStyle = '#DC2626';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 4;
+  ctx.strokeText("大吉おみくじ2027", 180, 44);
+  ctx.fillText("大吉おみくじ2027", 180, 44);
+  ctx.restore();
+}
+
+// HUD Bar (Stage, Score, Balls, Fever)
+function renderHUD() {
+  ctx.save();
+  // Dark Navy HUD background box
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#FBBF24';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(10, 60, 340, 46, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Ribbon Stage Flag
+  ctx.fillStyle = '#DC2626';
+  ctx.fillRect(16, 64, 48, 38);
+  ctx.strokeStyle = '#FBBF24';
+  ctx.strokeRect(16, 64, 48, 38);
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText("STAGE", 40, 75);
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillStyle = '#FBBF24';
+  ctx.fillText(currentStage, 40, 93);
+
+  // Score Box
+  ctx.fillStyle = '#991B1B';
+  ctx.fillRect(72, 64, 95, 38);
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = 'bold 9px sans-serif';
+  ctx.fillText("SCORE", 119, 73);
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(score.toLocaleString(), 119, 91);
+
+  // Balls Count
+  ctx.fillStyle = '#991B1B';
+  ctx.fillRect(174, 64, 75, 38);
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = 'bold 9px sans-serif';
+  ctx.fillText("BALLS", 211, 73);
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(`× ${ballsRemaining}`, 211, 91);
+
+  // FEVER Gauge Bar
+  const fgX = 256, fgY = 66, fgW = 88, fgH = 34;
+  ctx.fillStyle = '#1E293B';
+  ctx.fillRect(fgX, fgY, fgW, fgH);
+  ctx.strokeStyle = '#FCD34D';
+  ctx.strokeRect(fgX, fgY, fgW, fgH);
+
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = 'bold 9px sans-serif';
+  ctx.fillText(isFever ? "FEVER!!" : "FEVER GAUGE", fgX + fgW/2, fgY + 11);
+
+  // Rainbow Fill
+  const fillPct = isFever ? (feverTimer / 10.0) : (feverGauge / 100);
+  if (fillPct > 0) {
+    const rGrad = ctx.createLinearGradient(fgX, 0, fgX + fgW, 0);
+    rGrad.addColorStop(0, '#EF4444');
+    rGrad.addColorStop(0.3, '#F59E0B');
+    rGrad.addColorStop(0.6, '#10B981');
+    rGrad.addColorStop(1, '#3B82F6');
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(fgX + 3, fgY + 17, (fgW - 6) * fillPct, 12);
+  }
+
+  ctx.restore();
+}
+
+// Torii Gate, Sheep Mascot, Dropper
+function renderToriiAndMascot() {
+  ctx.save();
+
+  // White Sheep Mascot (chars.png Top-Left: 0,0, w/2, h/2)
+  const sheepY = 120 + Math.sin(sheepBob) * 4 - (sheepJoyTimer > 0 ? 12 : 0);
+  if (ASSETS.chars.loaded) {
+    const sw = ASSETS.chars.img.width / 2;
+    const sh = ASSETS.chars.img.height / 2;
+    drawSlicedSprite(ctx, ASSETS.chars, 0, 0, sw, sh, 15, sheepY, 70, 70);
+  } else {
+    // Vector Fallback Sheep
+    ctx.fillStyle = '#FFF';
+    ctx.beginPath();
+    ctx.arc(50, sheepY + 35, 25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.fillText("未年", 40, sheepY + 40);
+  }
+
+  // Torii Gate Illustration (Center)
+  const tx = 180, ty = 145;
+  ctx.fillStyle = '#DC2626'; // Torii Red
+  // Top crossbar
+  ctx.fillRect(tx - 65, ty - 30, 130, 10);
+  ctx.fillRect(tx - 60, ty - 20, 120, 8);
+  // Pillars
+  ctx.fillRect(tx - 45, ty - 20, 12, 50);
+  ctx.fillRect(tx + 33, ty - 20, 12, 50);
+  // Gold accents
+  ctx.fillStyle = '#FBBF24';
+  ctx.fillRect(tx - 12, ty - 20, 24, 16);
+
+  // Dropper Nozzle & Ball Preview
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(dropperX - 14, 175, 28, 12);
+  ctx.fillStyle = '#DC2626';
+  ctx.fillRect(dropperX - 8, 187, 16, 6);
+
+  // Ball Preview in Dropper
+  if (ballsRemaining > 0) {
+    if (ASSETS.chars.loaded) {
+      const sw = ASSETS.chars.img.width / 2;
+      const sh = ASSETS.chars.img.height / 2;
+      drawSlicedSprite(ctx, ASSETS.chars, sw, 0, sw, sh, dropperX - 9, 193, 18, 18);
+    } else {
+      ctx.fillStyle = '#FBBF24';
+      ctx.beginPath();
+      ctx.arc(dropperX, 202, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+// Main Pin Board Frame & Items
+function renderPinBoard() {
+  ctx.save();
+
+  // Background Washi Board
+  ctx.fillStyle = 'rgba(255, 248, 232, 0.92)';
+  ctx.fillRect(BOARD_X1, BOARD_TOP, BOARD_WIDTH, BOARD_BOTTOM - BOARD_TOP);
+
+  // Sacred Shimenawa / Golden Frame Border
+  ctx.strokeStyle = '#D97706';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(BOARD_X1, BOARD_TOP, BOARD_WIDTH, BOARD_BOTTOM - BOARD_TOP);
+
+  ctx.strokeStyle = '#FCD34D';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(BOARD_X1 + 3, BOARD_TOP + 3, BOARD_WIDTH - 6, BOARD_BOTTOM - BOARD_TOP - 6);
+
+  // Render Moving Ema Obstacle (Stage 2+)
+  if (currentStage >= 2) {
+    ctx.fillStyle = '#B45309';
+    ctx.fillRect(emaBlock.x - emaBlock.w/2, emaBlock.y - emaBlock.h/2, emaBlock.w, emaBlock.h);
+    ctx.strokeStyle = '#FCD34D';
+    ctx.strokeRect(emaBlock.x - emaBlock.w/2, emaBlock.y - emaBlock.h/2, emaBlock.w, emaBlock.h);
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText("絵馬", emaBlock.x, emaBlock.y + 3);
+  }
+
+  // Render Sun Bumpers (chars.png Bottom-Left: 0, h/2, w/2, h/2)
+  sunBumpers.forEach(s => {
+    const scale = 1.0 + (s.hitTimer > 0 ? s.hitTimer * 0.2 : 0);
+    const size = s.r * 2 * scale;
+    if (ASSETS.chars.loaded) {
+      const sw = ASSETS.chars.img.width / 2;
+      const sh = ASSETS.chars.img.height / 2;
+      drawSlicedSprite(ctx, ASSETS.chars, 0, sh, sw, sh, s.x - size/2, s.y - size/2, size, size);
+    } else {
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // Render Pins
+  pins.forEach(p => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r + (p.hitTimer * 2), 0, Math.PI * 2);
+    if (p.type === 'red') {
+      ctx.fillStyle = p.hitTimer > 0 ? '#FCA5A5' : '#DC2626';
+    } else {
+      ctx.fillStyle = p.hitTimer > 0 ? '#FEF08A' : '#FFFFFF';
+    }
+    ctx.fill();
+    ctx.strokeStyle = '#991B1B';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  });
+
+  // Render Dropping Golden Balls
+  balls.forEach(b => {
+    // Render Trail
+    b.trail.forEach((t, idx) => {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, b.r * (idx / b.trail.length), 0, Math.PI * 2);
+      ctx.fillStyle = isFever ? `hsla(${idx * 40}, 100%, 50%, 0.4)` : 'rgba(251, 191, 36, 0.3)';
+      ctx.fill();
+    });
+
+    // Render Ball Sprite (chars.png Top-Right: w/2, 0, w/2, h/2)
+    if (ASSETS.chars.loaded) {
+      const sw = ASSETS.chars.img.width / 2;
+      const sh = ASSETS.chars.img.height / 2;
+      drawSlicedSprite(ctx, ASSETS.chars, sw, 0, sw, sh, b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    } else {
+      ctx.fillStyle = '#FBBF24';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#D97706';
+      ctx.stroke();
+    }
+  });
+
+  ctx.restore();
+}
+
+// 5 Omikuji Bottom Slots
+function renderSlots() {
+  ctx.save();
+  const slotW = BOARD_WIDTH / 5;
+
+  SLOTS.forEach((slot, i) => {
+    const sx = BOARD_X1 + i * slotW;
+    const sy = SLOT_Y;
+
+    let displayColor = slot.color;
+    let displayBorder = slot.border;
+    let label = slot.name;
+    let multText = `×${slot.mult}`;
+
+    // Active Luck or Fever transformations
+    if (i === 0 && (luckTimer > 0 || isFever)) {
+      displayColor = '#DC2626';
+      displayBorder = '#FBBF24';
+      label = isFever ? '超大吉' : '大吉';
+      multText = isFever ? '×8' : '×5';
+    } else if (isFever) {
+      multText = `×${slot.mult * 3}`;
+    }
+
+    // Slot Container Box
+    ctx.fillStyle = displayColor;
+    ctx.fillRect(sx + 1, sy, slotW - 2, SLOT_HEIGHT);
+
+    ctx.strokeStyle = displayBorder;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(sx + 2, sy + 2, slotW - 4, SLOT_HEIGHT - 4);
+
+    // Text Label
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 15px "Hiragino Kaku Gothic ProN", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, sx + slotW / 2, sy + 22);
+
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillStyle = '#FCD34D';
+    ctx.fillText(multText, sx + slotW / 2, sy + 44);
+  });
+
+  ctx.restore();
+}
+
+// Bottom Controls & Boosters Area (y: 536 ~ 640)
+function renderBottomControls() {
+  ctx.save();
+
+  // Dark Navy Panel
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(0, 536, 360, 104);
+  ctx.strokeStyle = '#B45309';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 538, 356, 100);
+
+  // 1. Central Golden DROP! Button
+  const btnX = 110, btnY = 550, btnW = 140, btnH = 65;
+  const dropGrad = ctx.createLinearGradient(0, btnY, 0, btnY + btnH);
+  dropGrad.addColorStop(0, '#FDE047');
+  dropGrad.addColorStop(1, '#D97706');
+  ctx.fillStyle = dropGrad;
+  ctx.beginPath();
+  ctx.roundRect(btnX, btnY, btnW, btnH, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = '#78350F';
+  ctx.font = '900 24px "Hiragino Kaku Gothic ProN", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText("▶ DROP! ◀", btnX + btnW / 2, btnY + btnH / 2);
+
+  // 2. Booster Buttons (ui.png 5-button strip: w/5 each)
+  // Col 0: MULTI, Col 1: LUCK, Col 2: MAGNET, Col 3: PAUSE, Col 4: SHOP
+  const btnSize = 54;
+  const yPos = 555;
+
+  // MULTI (Left)
+  renderIconButton(0, 30, yPos, btnSize, boosters.multi, multiNextDrop);
+
+  // LUCK (Right 1)
+  renderIconButton(1, 260, yPos, btnSize, boosters.luck, luckTimer > 0);
+
+  // MAGNET (Right 2)
+  renderIconButton(2, 300, yPos, btnSize, boosters.magnet, magnetTimer > 0);
+
+  // Top Small Pause & Shop Buttons
+  renderIconButton(3, 315, 12, 34, null, false);
+  renderIconButton(4, 275, 12, 34, null, false);
+
+  ctx.restore();
+}
+
+function renderIconButton(colIdx, x, y, size, badgeCount, isActive) {
+  ctx.save();
+  if (ASSETS.ui.loaded) {
+    const sw = ASSETS.ui.img.width / 5;
+    const sh = ASSETS.ui.img.height;
+    drawSlicedSprite(ctx, ASSETS.ui, colIdx * sw, 0, sw, sh, x - size/2, y, size, size);
+  } else {
+    // Vector Fallback Icon
+    ctx.fillStyle = colIdx === 0 ? '#38BDF8' : colIdx === 1 ? '#22C55E' : colIdx === 2 ? '#EF4444' : '#8B5CF6';
+    ctx.beginPath();
+    ctx.arc(x, y + size/2, size/2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Active Glow
+  if (isActive) {
+    ctx.strokeStyle = '#FDE047';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y + size/2, size/2 + 2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Badge Count
+  if (badgeCount !== null && badgeCount !== undefined) {
+    ctx.fillStyle = '#DC2626';
+    ctx.beginPath();
+    ctx.arc(x + size/2 - 4, y + 6, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeCount, x + size/2 - 4, y + 6);
+  }
+  ctx.restore();
+}
+
+// Particle Sparks & Floating Typography Popups
+function renderParticlesAndPopups() {
+  ctx.save();
+
+  particles.forEach(p => {
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  popups.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.translate(p.x, p.y);
+    ctx.scale(p.scale, p.scale);
+    ctx.font = '900 18px "Hiragino Kaku Gothic ProN", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 4;
+    ctx.strokeText(p.text, 0, 0);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, 0, 0);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+// Modal Overlays (Title, Shop, Pause, Clear, GameOver)
+function renderModals() {
+  ctx.save();
+
+  if (gameState === STATE.TITLE) {
+    renderOverlayBox("ピョンッと！大吉おみくじ2027", "2027年 未年 初日の出 運試し！");
+    renderButton(180, 420, 180, 50, "運試しを始める", () => {
+      startStage(1);
+    });
+    ctx.fillStyle = '#FCD34D';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`最高スコア: ${highScore.toLocaleString()}  |  所持コイン: ${coins} 🪙`, 180, 490);
+  }
+  else if (gameState === STATE.PAUSED) {
+    renderOverlayBox("一時停止", "休憩中...");
+    renderButton(180, 360, 160, 45, "再開する", () => { gameState = STATE.PLAYING; });
+    renderButton(180, 420, 160, 45, "タイトルへ", () => { gameState = STATE.TITLE; });
+  }
+  else if (gameState === STATE.SHOP) {
+    renderOverlayBox("開運ショップ", `所持コイン: ${coins} 🪙`);
+
+    renderShopItem(180, 290, "福玉 +3球", 200, () => {
+      if (coins >= 200) { coins -= 200; ballsRemaining += 3; sound.playClick(); }
+    });
+    renderShopItem(180, 350, "MULTIブースター +1", 150, () => {
+      if (coins >= 150) { coins -= 150; boosters.multi++; sound.playClick(); }
+    });
+    renderShopItem(180, 410, "LUCKブースター +1", 150, () => {
+      if (coins >= 150) { coins -= 150; boosters.luck++; sound.playClick(); }
+    });
+
+    renderButton(180, 485, 140, 40, "閉じる", () => { gameState = STATE.PLAYING; });
+  }
+  else if (gameState === STATE.CLEAR) {
+    renderOverlayBox("STAGE CLEAR!!", `スコア: ${score.toLocaleString()}`);
+
+    // Winged Daruma Omikuji Trophy (chars.png Bottom-Right: w/2, h/2, w/2, h/2)
+    if (ASSETS.chars.loaded) {
+      const sw = ASSETS.chars.img.width / 2;
+      const sh = ASSETS.chars.img.height / 2;
+      drawSlicedSprite(ctx, ASSETS.chars, sw, sh, sw, sh, 140, 310, 80, 80);
+    }
+
+    renderButton(180, 440, 180, 50, "次のステージへ", () => {
+      startStage(currentStage + 1);
+    });
+  }
+  else if (gameState === STATE.GAMEOVER) {
+    renderOverlayBox("GAME OVER", `目標スコア: ${getStageGoal(currentStage).toLocaleString()}`);
+    ctx.fillStyle = '#EF4444';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`最終スコア: ${score.toLocaleString()}`, 180, 360);
+
+    renderButton(180, 430, 180, 50, "運気チャージ！リトライ", () => {
+      startStage(currentStage);
+    });
+  }
+
+  ctx.restore();
+}
+
+function renderOverlayBox(title, subtitle) {
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillRect(0, 0, 360, 640);
+
+  ctx.fillStyle = '#1E293B';
+  ctx.strokeStyle = '#FBBF24';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(30, 180, 300, 330, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = '900 22px "Hiragino Kaku Gothic ProN", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(title, 180, 230);
+
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(subtitle, 180, 260);
+}
+
+function renderButton(x, y, w, h, text, onClick) {
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, y - h/2, 0, y + h/2);
+  grad.addColorStop(0, '#FDE047');
+  grad.addColorStop(1, '#D97706');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.roundRect(x - w/2, y - h/2, w, h, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#FFF';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#78350F';
+  ctx.font = '900 16px "Hiragino Kaku Gothic ProN", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function renderShopItem(x, y, name, cost, onBuy) {
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(x - 120, y - 20, 240, 40);
+  ctx.strokeStyle = '#94A3B8';
+  ctx.strokeRect(x - 120, y - 20, 240, 40);
+
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(name, x - 110, y + 4);
+
+  renderButton(x + 75, y, 70, 28, `${cost}🪙`, onBuy);
+}
+
+// ==========================================
+// 6. TOUCH & CLICK CONTROLLER
+// ==========================================
+function handleInput(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = 360 / rect.width;
+  const scaleY = 640 / rect.height;
+
+  const x = (clientX - rect.left) * scaleX;
+  const y = (clientY - rect.top) * scaleY;
+
+  sound.init();
+
+  if (gameState === STATE.TITLE) {
+    if (x >= 90 && x <= 270 && y >= 395 && y <= 445) {
+      startStage(1);
+    }
+    return;
+  }
+
+  if (gameState === STATE.CLEAR) {
+    if (x >= 90 && x <= 270 && y >= 415 && y <= 465) {
+      startStage(currentStage + 1);
+    }
+    return;
+  }
+
+  if (gameState === STATE.GAMEOVER) {
+    if (x >= 90 && x <= 270 && y >= 405 && y <= 455) {
+      startStage(currentStage);
+    }
+    return;
+  }
+
+  if (gameState === STATE.PAUSED) {
+    if (x >= 100 && x <= 260 && y >= 337 && y <= 382) gameState = STATE.PLAYING;
+    if (x >= 100 && x <= 260 && y >= 397 && y <= 442) gameState = STATE.TITLE;
+    return;
+  }
+
+  if (gameState === STATE.SHOP) {
+    if (x >= 135 && x <= 225 && y >= 335 && y <= 365) {
+      if (coins >= 200) { coins -= 200; ballsRemaining += 3; sound.playClick(); }
+    }
+    if (x >= 135 && x <= 225 && y >= 395 && y <= 425) {
+      if (coins >= 150) { coins -= 150; boosters.multi++; sound.playClick(); }
+    }
+    if (x >= 135 && x <= 225 && y >= 455 && y <= 485) {
+      if (coins >= 150) { coins -= 150; boosters.luck++; sound.playClick(); }
+    }
+    if (x >= 110 && x <= 250 && y >= 465 && y <= 505) {
+      gameState = STATE.PLAYING;
+    }
+    return;
+  }
+
+  // Top Small Buttons (Pause & Shop)
+  if (y <= 45) {
+    if (x >= 300) {
+      gameState = STATE.PAUSED;
+      sound.playClick();
+      return;
+    }
+    if (x >= 255 && x < 300) {
+      gameState = STATE.SHOP;
+      sound.playClick();
+      return;
+    }
+  }
+
+  // Bottom Booster Buttons
+  if (y >= 540) {
+    if (x >= 10 && x <= 60) {
+      useBooster('multi');
+      return;
+    }
+    if (x >= 235 && x <= 285) {
+      useBooster('luck');
+      return;
+    }
+    if (x >= 285 && x <= 335) {
+      useBooster('magnet');
+      return;
+    }
+    // Drop Button
+    if (x >= 110 && x <= 250) {
+      dropBall();
+      return;
+    }
+  }
+
+  // Board Area Drop Trigger
+  if (y >= 100 && y < 530) {
+    dropBall();
+  }
+}
+
+window.addEventListener('pointerdown', (e) => {
+  handleInput(e.clientX, e.clientY);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    dropBall();
+  }
+});
+
+// ==========================================
+// 7. MAIN GAME LOOP (60 FPS FIXED TIMESTEP)
+// ==========================================
+function gameLoop(now) {
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+
+  // Clamp dt to prevent physics glitches when tab unfocused
+  if (dt > 0.05) dt = 0.05;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
