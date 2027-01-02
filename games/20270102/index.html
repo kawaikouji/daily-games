@@ -1,0 +1,1822 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ゴゴゴ！除雪ダッシュ2027</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #0F172A;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Arial Rounded MT Bold', sans-serif;
+  }
+  #game-container {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    max-width: 450px;
+    max-height: 800px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    touch-action: none;
+    box-shadow: 0 0 30px rgba(0,0,0,0.7);
+  }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // --- AUDIO SYNTHESIZER (Web Audio API) ---
+  class SoundManager {
+    constructor() {
+      this.ctx = null;
+      this.enabled = true;
+    }
+    init() {
+      if (!this.ctx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) {
+          this.ctx = new AudioContext();
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    }
+    playTone(freq, type = 'sine', duration = 0.1, vol = 0.3, slideTo = null) {
+      if (!this.enabled) return;
+      this.init();
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+      if (slideTo) {
+        osc.frequency.exponentialRampToValueAtTime(slideTo, this.ctx.currentTime + duration);
+      }
+      gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      osc.stop(this.ctx.currentTime + duration);
+    }
+    playNoise(duration = 0.15, vol = 0.25, isCrunch = false) {
+      if (!this.enabled) return;
+      this.init();
+      if (!this.ctx) return;
+      const bufferSize = this.ctx.sampleRate * duration;
+      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const output = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        output[i] = Math.random() * 2 - 1;
+      }
+      const whiteNoise = this.ctx.createBufferSource();
+      whiteNoise.buffer = buffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = isCrunch ? 'bandpass' : 'lowpass';
+      filter.frequency.value = isCrunch ? 800 : 400;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+      whiteNoise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      whiteNoise.start();
+    }
+    snowCrunch() {
+      this.playNoise(0.08, 0.2, true);
+      this.playTone(180, 'triangle', 0.06, 0.15, 80);
+    }
+    combo(streak) {
+      const notes = [261.6, 293.6, 329.6, 392.0, 440.0, 523.2, 587.3, 659.2];
+      const note = notes[Math.min(streak, notes.length - 1)];
+      this.playTone(note, 'sine', 0.15, 0.3, note * 1.25);
+    }
+    fuel() {
+      this.playTone(400, 'sine', 0.1, 0.3, 800);
+      setTimeout(() => this.playTone(800, 'triangle', 0.18, 0.35, 1200), 70);
+    }
+    hitCone() {
+      this.playTone(130, 'square', 0.18, 0.4, 45);
+      this.playNoise(0.12, 0.3);
+    }
+    fever() {
+      [330, 440, 554, 659, 880].forEach((freq, idx) => {
+        setTimeout(() => this.playTone(freq, 'triangle', 0.25, 0.35, freq * 1.1), idx * 70);
+      });
+    }
+    booster() {
+      this.playTone(523.2, 'sine', 0.12, 0.35, 1046.5);
+    }
+    clear() {
+      const fan = [523.25, 659.25, 783.99, 1046.5];
+      fan.forEach((f, i) => {
+        setTimeout(() => this.playTone(f, 'sine', 0.3, 0.4), i * 110);
+      });
+    }
+    gameover() {
+      [280, 240, 200, 160].forEach((f, i) => {
+        setTimeout(() => this.playTone(f, 'sawtooth', 0.22, 0.3, f * 0.8), i * 140);
+      });
+    }
+  }
+
+  const audio = new SoundManager();
+
+  // --- SPRITE LOADER & BFS CHROMA-KEY FLOOD FILL ---
+  function loadProcessedSprite(src) {
+    const data = { img: new Image(), canvas: null, ctx: null, ready: false };
+    data.img.crossOrigin = 'anonymous';
+    data.img.src = src;
+    data.img.onload = () => {
+      const oc = document.createElement('canvas');
+      oc.width = data.img.width;
+      oc.height = data.img.height;
+      const octx = oc.getContext('2d');
+      octx.drawImage(data.img, 0, 0);
+
+      try {
+        const imgData = octx.getImageData(0, 0, oc.width, oc.height);
+        const p = imgData.data;
+        const w = oc.width;
+        const h = oc.height;
+
+        // Check corner pixel alpha
+        const firstAlpha = p[3];
+        if (firstAlpha > 200) {
+          // If non-transparent, perform border-based BFS flood-fill removal of solid white/near-white backdrop
+          const br = p[0], bg = p[1], bb = p[2];
+          const visited = new Uint8Array(w * h);
+          const queue = [];
+
+          function pushBorder(x, y) {
+            const idx = y * w + x;
+            if (!visited[idx]) {
+              visited[idx] = 1;
+              queue.push(idx);
+            }
+          }
+          for (let x = 0; x < w; x++) { pushBorder(x, 0); pushBorder(x, h - 1); }
+          for (let y = 0; y < h; y++) { pushBorder(0, y); pushBorder(w - 1, y); }
+
+          let head = 0;
+          while (head < queue.length) {
+            const cur = queue[head++];
+            const cx = cur % w;
+            const cy = Math.floor(cur / w);
+            const pidx = cur * 4;
+            const cr = p[pidx], cg = p[pidx + 1], cb = p[pidx + 2];
+            const dist = Math.sqrt((cr - br)**2 + (cg - bg)**2 + (cb - bb)**2);
+            // Also key high-luminance white edges
+            const isWhite = (cr > 235 && cg > 235 && cb > 235);
+
+            if (dist < 60 || isWhite) {
+              p[pidx + 3] = 0; // Transparent
+              // 4 directions
+              const neighbors = [
+                [cx + 1, cy], [cx - 1, cy],
+                [cx, cy + 1], [cx, cy - 1]
+              ];
+              for (const [nx, ny] of neighbors) {
+                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                  const nidx = ny * w + nx;
+                  if (!visited[nidx]) {
+                    visited[nidx] = 1;
+                    queue.push(nidx);
+                  }
+                }
+              }
+            }
+          }
+          octx.putImageData(imgData, 0, 0);
+        }
+      } catch (e) {
+        // Fallback silently if tainted
+      }
+
+      data.canvas = oc;
+      data.ctx = octx;
+      data.ready = true;
+    };
+    return data;
+  }
+
+  const ASSETS = {
+    bg: { img: new Image(), ready: false },
+    chars: loadProcessedSprite('./assets/chars.png'),
+    ui: loadProcessedSprite('./assets/ui.png')
+  };
+  ASSETS.bg.img.src = './assets/bg.jpg';
+  ASSETS.bg.img.onload = () => { ASSETS.bg.ready = true; };
+
+  // --- GAME CONSTANTS & STATE ---
+  const CANVAS_W = 360;
+  const CANVAS_H = 640;
+
+  // Grid bounds in canvas coordinates (matches clear area of bg.jpg)
+  const GRID_AREA = {
+    x: 46,
+    y: 140,
+    w: 268,
+    h: 360
+  };
+
+  const STAGE_CONFIGS = [
+    { cols: 6, rows: 7, targetPct: 90, time: 45, cones: 4, fuels: 3, hards: 0 },
+    { cols: 7, rows: 8, targetPct: 92, time: 50, cones: 7, fuels: 3, hards: 6 },
+    { cols: 8, rows: 9, targetPct: 95, time: 55, cones: 10, fuels: 4, hards: 10 }
+  ];
+
+  const STATE = {
+    TITLE: 0,
+    PLAYING: 1,
+    PAUSED: 2,
+    SHOP: 3,
+    STAGE_CLEAR: 4,
+    GAME_OVER: 5
+  };
+
+  // Local storage
+  let savedCoins = parseInt(localStorage.getItem('snowplow_coins') || '250', 10);
+  let highScore = parseInt(localStorage.getItem('snowplow_highscore') || '0', 10);
+
+  // Active game instance
+  const game = {
+    state: STATE.TITLE,
+    stageIndex: 0,
+    score: 0,
+    coins: savedCoins,
+    fuel: 100,
+    timeLeft: 45,
+    targetPct: 90,
+    clearedPct: 0,
+    feverMeter: 0,
+    isFever: false,
+    feverTimer: 0,
+    comboStreak: 0,
+    comboMultiplier: 1.0,
+    comboDisplayTimer: 0,
+    lastComboText: '',
+    speedBonusTimer: 0,
+    wideBladeTimer: 0,
+    inventory: {
+      wide: 2,
+      salt: 2,
+      fuel: 1
+    },
+    // Player
+    player: {
+      gx: 0,
+      gy: 0,
+      targetGx: 0,
+      targetGy: 0,
+      x: 0,
+      y: 0,
+      moving: false,
+      moveProgress: 0,
+      moveSpeed: 6.5,
+      dirX: 1,
+      dirY: 0,
+      facing: 1, // 1 right, -1 left
+      bob: 0
+    },
+    inputDir: null,
+    // Board
+    cols: 6,
+    rows: 7,
+    cellW: 40,
+    cellH: 40,
+    grid: [], // 0: clear, 1: snow, 2: hard snow, 3: cone, 4: fuel
+    totalSnowTiles: 0,
+    remainingSnowTiles: 0,
+    // FX
+    particles: [],
+    popups: [],
+    screenShake: 0
+  };
+
+  // --- MAP & GRID INITIALIZATION ---
+  function getStageConfig(stage) {
+    if (stage < STAGE_CONFIGS.length) {
+      return STAGE_CONFIGS[stage];
+    }
+    // Infinite loop scaling
+    return {
+      cols: 8,
+      rows: 9,
+      targetPct: 95,
+      time: 55,
+      cones: Math.min(14, 10 + (stage - 2)),
+      fuels: 4,
+      hards: Math.min(16, 10 + (stage - 2) * 2)
+    };
+  }
+
+  function initStage(stageIdx) {
+    const cfg = getStageConfig(stageIdx);
+    game.stageIndex = stageIdx;
+    game.cols = cfg.cols;
+    game.rows = cfg.rows;
+    game.cellW = GRID_AREA.w / game.cols;
+    game.cellH = GRID_AREA.h / game.rows;
+    game.targetPct = cfg.targetPct;
+    game.timeLeft = cfg.time;
+    game.fuel = 100;
+    game.feverMeter = 0;
+    game.isFever = false;
+    game.feverTimer = 0;
+    game.comboStreak = 0;
+    game.comboMultiplier = 1.0;
+    game.wideBladeTimer = 0;
+    game.speedBonusTimer = 0;
+    game.particles = [];
+    game.popups = [];
+    game.inputDir = null;
+
+    // Build grid filled with snow (1)
+    game.grid = [];
+    for (let r = 0; r < game.rows; r++) {
+      const row = [];
+      for (let c = 0; c < game.cols; c++) {
+        row.push(1);
+      }
+      game.grid.push(row);
+    }
+
+    // Player start position (top-left)
+    game.player.gx = 0;
+    game.player.gy = 0;
+    game.player.targetGx = 0;
+    game.player.targetGy = 0;
+    game.player.x = GRID_AREA.x + (0 + 0.5) * game.cellW;
+    game.player.y = GRID_AREA.y + (0 + 0.5) * game.cellH;
+    game.player.moving = false;
+    game.player.moveProgress = 0;
+    game.player.dirX = 1;
+    game.player.dirY = 0;
+    game.player.facing = 1;
+    game.grid[0][0] = 0; // Starting tile is cleared
+
+    // Place Hard Snow (2)
+    let placedHards = 0;
+    while (placedHards < cfg.hards) {
+      const rx = Math.floor(Math.random() * game.cols);
+      const ry = Math.floor(Math.random() * game.rows);
+      if ((rx !== 0 || ry !== 0) && game.grid[ry][rx] === 1) {
+        game.grid[ry][rx] = 2;
+        placedHards++;
+      }
+    }
+
+    // Place Obstacles / Cones (3) with Reachability (BFS) check
+    let placedCones = 0;
+    let attempts = 0;
+    while (placedCones < cfg.cones && attempts < 200) {
+      attempts++;
+      const rx = Math.floor(Math.random() * game.cols);
+      const ry = Math.floor(Math.random() * game.rows);
+      // Protect start area
+      if ((rx === 0 && ry === 0) || (rx === 1 && ry === 0) || (rx === 0 && ry === 1)) continue;
+      if (game.grid[ry][rx] === 1 || game.grid[ry][rx] === 2) {
+        const oldVal = game.grid[ry][rx];
+        game.grid[ry][rx] = 3;
+        // Verify reachability
+        if (canReachMajority()) {
+          placedCones++;
+        } else {
+          game.grid[ry][rx] = oldVal; // Revert
+        }
+      }
+    }
+
+    // Place Fuel Items (4)
+    let placedFuels = 0;
+    attempts = 0;
+    while (placedFuels < cfg.fuels && attempts < 150) {
+      attempts++;
+      const rx = Math.floor(Math.random() * game.cols);
+      const ry = Math.floor(Math.random() * game.rows);
+      if (game.grid[ry][rx] === 1 || game.grid[ry][rx] === 2) {
+        game.grid[ry][rx] = 4;
+        placedFuels++;
+      }
+    }
+
+    // Count snow tiles
+    countSnow();
+  }
+
+  // BFS check to make sure cones don't trap large areas
+  function canReachMajority() {
+    const visited = Array.from({ length: game.rows }, () => Array(game.cols).fill(false));
+    const q = [[0, 0]];
+    visited[0][0] = true;
+    let reachable = 0;
+    while (q.length > 0) {
+      const [cx, cy] = q.shift();
+      reachable++;
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx >= 0 && nx < game.cols && ny >= 0 && ny < game.rows) {
+          if (!visited[ny][nx] && game.grid[ny][nx] !== 3) {
+            visited[ny][nx] = true;
+            q.push([nx, ny]);
+          }
+        }
+      }
+    }
+    const totalTiles = game.cols * game.rows;
+    return reachable >= totalTiles * 0.75;
+  }
+
+  function countSnow() {
+    let snow = 0;
+    let total = 0;
+    for (let r = 0; r < game.rows; r++) {
+      for (let c = 0; c < game.cols; c++) {
+        if (game.grid[r][c] === 1) {
+          snow += 1;
+          total += 1;
+        } else if (game.grid[r][c] === 2) {
+          snow += 2;
+          total += 2;
+        } else if (game.grid[r][c] === 0) {
+          total += 1;
+        }
+      }
+    }
+    game.totalSnowTiles = Math.max(1, total);
+    game.remainingSnowTiles = snow;
+    updateProgress();
+  }
+
+  function updateProgress() {
+    const cleared = (game.totalSnowTiles - game.remainingSnowTiles);
+    game.clearedPct = Math.min(100, Math.floor((cleared / game.totalSnowTiles) * 100));
+  }
+
+  // --- ACTIONS & GAME MECHANICS ---
+  function clearTile(gx, gy, isBooster = false) {
+    if (gx < 0 || gx >= game.cols || gy < 0 || gy >= game.rows) return;
+    const val = game.grid[gy][gx];
+    const cellCenterX = GRID_AREA.x + (gx + 0.5) * game.cellW;
+    const cellCenterY = GRID_AREA.y + (gy + 0.5) * game.cellH;
+
+    if (val === 1 || (val === 2 && (game.isFever || isBooster))) {
+      // Full clear
+      game.grid[gy][gx] = 0;
+      spawnSnowPuff(cellCenterX, cellCenterY, 8);
+      onSnowCleared(cellCenterX, cellCenterY);
+    } else if (val === 2) {
+      // Hard snow reduced to standard snow
+      game.grid[gy][gx] = 1;
+      spawnSnowPuff(cellCenterX, cellCenterY, 5);
+      game.remainingSnowTiles -= 1;
+      updateProgress();
+      audio.snowCrunch();
+      addPopup(cellCenterX, cellCenterY, 'HARD!', '#BAE6FD');
+    } else if (val === 4) {
+      // Collect fuel
+      game.grid[gy][gx] = 0;
+      game.fuel = Math.min(100, game.fuel + 35);
+      game.score += 200;
+      audio.fuel();
+      spawnSparkles(cellCenterX, cellCenterY, '#EF4444', 12);
+      addPopup(cellCenterX, cellCenterY, '+FUEL 35%', '#EF4444');
+    } else if (val === 3 && game.isFever) {
+      // Smash cone in fever mode!
+      game.grid[gy][gx] = 0;
+      game.score += 300;
+      spawnSparkles(cellCenterX, cellCenterY, '#F97316', 15);
+      addPopup(cellCenterX, cellCenterY, 'SMASH! +300', '#FBBF24');
+      audio.combo(5);
+    }
+  }
+
+  function onSnowCleared(x, y) {
+    game.remainingSnowTiles -= 1;
+    updateProgress();
+    audio.snowCrunch();
+
+    // Clean Combo system
+    game.comboStreak++;
+    if (game.comboStreak >= 8) game.comboMultiplier = 3.0;
+    else if (game.comboStreak >= 5) game.comboMultiplier = 2.0;
+    else if (game.comboStreak >= 2) game.comboMultiplier = 1.5;
+    else game.comboMultiplier = 1.0;
+
+    const baseScore = 100;
+    const feverMult = game.isFever ? 3 : 1;
+    const earned = Math.floor(baseScore * game.comboMultiplier * feverMult);
+    game.score += earned;
+
+    // Fever gauge increase
+    if (!game.isFever) {
+      game.feverMeter = Math.min(100, game.feverMeter + 6);
+      if (game.feverMeter >= 100) {
+        startFever();
+      }
+    }
+
+    if (game.comboStreak >= 2) {
+      game.lastComboText = `COMBO x${game.comboMultiplier}! +${earned}`;
+      game.comboDisplayTimer = 0.8;
+      audio.combo(game.comboStreak);
+    }
+  }
+
+  function startFever() {
+    game.isFever = true;
+    game.feverTimer = 8.0;
+    game.feverMeter = 100;
+    audio.fever();
+    addPopup(CANVAS_W / 2, GRID_AREA.y + 40, '⚡ FEVER MODE! ⚡', '#FACC15', 28);
+    game.screenShake = 12;
+  }
+
+  function hitObstacle() {
+    audio.hitCone();
+    game.fuel = Math.max(0, game.fuel - 8);
+    game.comboStreak = 0;
+    game.comboMultiplier = 1.0;
+    game.screenShake = 8;
+    const cx = GRID_AREA.x + (game.player.gx + 0.5) * game.cellW;
+    const cy = GRID_AREA.y + (game.player.gy + 0.5) * game.cellH;
+    addPopup(cx, cy, 'HIT! -8% FUEL', '#EF4444');
+  }
+
+  // Boosters
+  function useBooster(type) {
+    if (game.state !== STATE.PLAYING) return;
+    if (game.inventory[type] <= 0) {
+      // Open shop or alert
+      game.state = STATE.SHOP;
+      return;
+    }
+    game.inventory[type]--;
+    audio.booster();
+
+    if (type === 'wide') {
+      game.wideBladeTimer = 8.0;
+      addPopup(CANVAS_W / 2, GRID_AREA.y + 50, 'WIDE BLADE ON!', '#38BDF8', 22);
+      spawnSparkles(game.player.x, game.player.y, '#38BDF8', 20);
+    } else if (type === 'salt') {
+      // 3x3 Melt around player
+      const cx = game.player.gx;
+      const cy = game.player.gy;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          clearTile(cx + dx, cy + dy, true);
+        }
+      }
+      addPopup(game.player.x, game.player.y - 20, 'SALT BOMB!', '#4ADE80', 22);
+      spawnSparkles(game.player.x, game.player.y, '#4ADE80', 25);
+    } else if (type === 'fuel') {
+      game.fuel = 100;
+      game.speedBonusTimer = 6.0;
+      addPopup(game.player.x, game.player.y - 20, 'FULL TANK & BOOST!', '#EF4444', 22);
+      spawnSparkles(game.player.x, game.player.y, '#EF4444', 20);
+    }
+  }
+
+  // --- PARTICLES & POPUPS ---
+  function spawnSnowPuff(x, y, count = 6) {
+    for (let i = 0; i < count; i++) {
+      game.particles.push({
+        x: x + (Math.random() - 0.5) * 16,
+        y: y + (Math.random() - 0.5) * 16,
+        vx: (Math.random() - 0.5) * 70,
+        vy: -Math.random() * 50 - 20,
+        size: Math.random() * 5 + 3,
+        color: Math.random() > 0.4 ? '#FFFFFF' : '#BAE6FD',
+        alpha: 1.0,
+        life: 0.4 + Math.random() * 0.3
+      });
+    }
+  }
+
+  function spawnSparkles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = Math.random() * 90 + 30;
+      game.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: Math.random() * 4 + 2,
+        color,
+        alpha: 1.0,
+        life: 0.5 + Math.random() * 0.3
+      });
+    }
+  }
+
+  function addPopup(x, y, text, color = '#FFFFFF', size = 18) {
+    game.popups.push({
+      x,
+      y,
+      text,
+      color,
+      size,
+      alpha: 1.0,
+      life: 0.9,
+      vy: -35
+    });
+  }
+
+  // --- PLAYER MOVEMENT LOGIC ---
+  function attemptMove(dirX, dirY) {
+    if (game.player.moving) return;
+    const nx = game.player.gx + dirX;
+    const ny = game.player.gy + dirY;
+
+    // Check bounds
+    if (nx < 0 || nx >= game.cols || ny < 0 || ny >= game.rows) {
+      return;
+    }
+
+    // Check obstacle
+    if (game.grid[ny][nx] === 3 && !game.isFever) {
+      hitObstacle();
+      return;
+    }
+
+    // Move start
+    game.player.targetGx = nx;
+    game.player.targetGy = ny;
+    game.player.dirX = dirX;
+    game.player.dirY = dirY;
+    if (dirX !== 0) game.player.facing = dirX;
+    game.player.moving = true;
+    game.player.moveProgress = 0;
+
+    // Fuel consumption per step (no consumption in FEVER)
+    if (!game.isFever) {
+      game.fuel = Math.max(0, game.fuel - 1.5);
+    }
+  }
+
+  function updatePlayer(dt) {
+    const p = game.player;
+    p.bob += dt * 10;
+
+    // Wide plow bonus or fever gives 3-wide blade
+    const is3Wide = game.isFever || (game.wideBladeTimer > 0);
+
+    if (p.moving) {
+      const baseSpeed = (game.speedBonusTimer > 0) ? 9.5 : 7.0;
+      p.moveProgress += dt * baseSpeed;
+
+      const startX = GRID_AREA.x + (p.gx + 0.5) * game.cellW;
+      const startY = GRID_AREA.y + (p.gy + 0.5) * game.cellH;
+      const targetX = GRID_AREA.x + (p.targetGx + 0.5) * game.cellW;
+      const targetY = GRID_AREA.y + (p.targetGy + 0.5) * game.cellH;
+
+      p.x = startX + (targetX - startX) * Math.min(1, p.moveProgress);
+      p.y = startY + (targetY - startY) * Math.min(1, p.moveProgress);
+
+      // Clears snow midway through
+      if (p.moveProgress >= 0.5) {
+        clearTile(p.targetGx, p.targetGy);
+        if (is3Wide) {
+          // Clear orthogonal flanks
+          if (p.dirX !== 0) {
+            clearTile(p.targetGx, p.targetGy - 1);
+            clearTile(p.targetGx, p.targetGy + 1);
+          } else {
+            clearTile(p.targetGx - 1, p.targetGy);
+            clearTile(p.targetGx + 1, p.targetGy);
+          }
+        }
+      }
+
+      if (p.moveProgress >= 1.0) {
+        p.gx = p.targetGx;
+        p.gy = p.targetGy;
+        p.x = targetX;
+        p.y = targetY;
+        p.moving = false;
+        p.moveProgress = 0;
+
+        // Auto-continue movement if direction is still held or available
+        if (game.inputDir) {
+          attemptMove(game.inputDir.x, game.inputDir.y);
+        } else {
+          // Continue gliding in same direction if not blocked
+          const nx = p.gx + p.dirX;
+          const ny = p.gy + p.dirY;
+          if (nx >= 0 && nx < game.cols && ny >= 0 && ny < game.rows && (game.grid[ny][nx] !== 3 || game.isFever)) {
+            attemptMove(p.dirX, p.dirY);
+          }
+        }
+      }
+    } else if (game.inputDir) {
+      attemptMove(game.inputDir.x, game.inputDir.y);
+    }
+  }
+
+  // --- MAIN LOOP UPDATE ---
+  let lastTime = performance.now();
+
+  function update(dt) {
+    if (game.screenShake > 0) {
+      game.screenShake = Math.max(0, game.screenShake - dt * 25);
+    }
+
+    // Floating text combo timer
+    if (game.comboDisplayTimer > 0) {
+      game.comboDisplayTimer -= dt;
+    }
+
+    if (game.state !== STATE.PLAYING) return;
+
+    // Timers
+    game.timeLeft -= dt;
+    if (game.speedBonusTimer > 0) game.speedBonusTimer -= dt;
+    if (game.wideBladeTimer > 0) game.wideBladeTimer -= dt;
+
+    // FEVER mode handling
+    if (game.isFever) {
+      game.feverTimer -= dt;
+      game.feverMeter = (game.feverTimer / 8.0) * 100;
+      if (game.feverTimer <= 0) {
+        game.isFever = false;
+        game.feverMeter = 0;
+      }
+    }
+
+    // Player update
+    updatePlayer(dt);
+
+    // Particles
+    for (let i = game.particles.length - 1; i >= 0; i--) {
+      const pt = game.particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.life -= dt;
+      pt.alpha = Math.max(0, pt.life / 0.5);
+      if (pt.life <= 0) game.particles.splice(i, 1);
+    }
+
+    // Popups
+    for (let i = game.popups.length - 1; i >= 0; i--) {
+      const pop = game.popups[i];
+      pop.y += pop.vy * dt;
+      pop.life -= dt;
+      pop.alpha = Math.max(0, pop.life / 0.9);
+      if (pop.life <= 0) game.popups.splice(i, 1);
+    }
+
+    // Check Win Condition
+    if (game.clearedPct >= game.targetPct) {
+      game.state = STATE.STAGE_CLEAR;
+      const stageBonus = (game.stageIndex + 1) * 300;
+      const timeBonus = Math.floor(game.timeLeft) * 20;
+      const coinGain = 50 + (game.stageIndex + 1) * 20;
+      game.score += stageBonus + timeBonus;
+      game.coins += coinGain;
+      localStorage.setItem('snowplow_coins', game.coins.toString());
+      if (game.score > highScore) {
+        highScore = game.score;
+        localStorage.setItem('snowplow_highscore', highScore.toString());
+      }
+      audio.clear();
+      return;
+    }
+
+    // Check Loss Condition
+    if (game.fuel <= 0 || game.timeLeft <= 0) {
+      game.state = STATE.GAME_OVER;
+      if (game.score > highScore) {
+        highScore = game.score;
+        localStorage.setItem('snowplow_highscore', highScore.toString());
+      }
+      audio.gameover();
+    }
+  }
+
+  // --- RENDERING ROUTINES ---
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const container = document.getElementById('game-container');
+    const cw = container.clientWidth;
+    const ch = container.clientHeight;
+
+    canvas.width = CANVAS_W * dpr;
+    canvas.height = CANVAS_H * dpr;
+    ctx.scale(dpr, dpr);
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function drawBackground() {
+    if (ASSETS.bg.ready) {
+      ctx.drawImage(ASSETS.bg.img, 0, 0, CANVAS_W, CANVAS_H);
+    } else {
+      // Fallback snowy gradient
+      const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+      grad.addColorStop(0, '#E0F2FE');
+      grad.addColorStop(1, '#94A3B8');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    }
+  }
+
+  function drawGridBoard() {
+    ctx.save();
+    // Inner road asphalt base with rounded corners
+    ctx.beginPath();
+    const rx = GRID_AREA.x;
+    const ry = GRID_AREA.y;
+    const rw = GRID_AREA.w;
+    const rh = GRID_AREA.h;
+    const radius = 12;
+    ctx.roundRect(rx, ry, rw, rh, radius);
+    ctx.fillStyle = '#475569'; // Clean Asphalt dark slate
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#94A3B8';
+    ctx.stroke();
+
+    // Road markings (white dashed lane dividers)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 8]);
+    for (let c = 1; c < game.cols; c++) {
+      const lx = rx + c * game.cellW;
+      ctx.beginPath();
+      ctx.moveTo(lx, ry + 4);
+      ctx.lineTo(lx, ry + rh - 4);
+      ctx.stroke();
+    }
+    for (let r = 1; r < game.rows; r++) {
+      const ly = ry + r * game.cellH;
+      ctx.beginPath();
+      ctx.moveTo(rx + 4, ly);
+      ctx.lineTo(rx + rw - 4, ly);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Draw Grid Cells: Snow, Hard Snow, Items, Cones
+    for (let r = 0; r < game.rows; r++) {
+      for (let c = 0; c < game.cols; c++) {
+        const val = game.grid[r][c];
+        const cx = rx + c * game.cellW;
+        const cy = ry + r * game.cellH;
+        const pad = 1.5;
+
+        if (val === 1) {
+          // Fresh Fluffy Snow
+          ctx.fillStyle = '#F8FAFC';
+          ctx.beginPath();
+          ctx.roundRect(cx + pad, cy + pad, game.cellW - pad * 2, game.cellH - pad * 2, 6);
+          ctx.fill();
+
+          // Snow bevel / fluff highlight
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.roundRect(cx + pad + 2, cy + pad + 2, game.cellW - pad * 2 - 4, 4, 2);
+          ctx.fill();
+
+          // Gentle bottom snow shadow
+          ctx.fillStyle = '#E2E8F0';
+          ctx.beginPath();
+          ctx.roundRect(cx + pad + 2, cy + game.cellH - pad - 5, game.cellW - pad * 2 - 4, 3, 2);
+          ctx.fill();
+        } else if (val === 2) {
+          // Hard Icy Snow (requires 2 clears)
+          ctx.fillStyle = '#BAE6FD';
+          ctx.beginPath();
+          ctx.roundRect(cx + pad, cy + pad, game.cellW - pad * 2, game.cellH - pad * 2, 6);
+          ctx.fill();
+
+          ctx.fillStyle = '#7DD3FC';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('❄❄', cx + game.cellW / 2, cy + game.cellH / 2);
+        } else if (val === 3) {
+          // Obstacle Cone (chars.png Top-Right: w/2, 0, w/2, h/2)
+          drawSpriteQuad(ASSETS.chars, 1, 0, cx + 2, cy + 2, game.cellW - 4, game.cellH - 4, '#F97316');
+        } else if (val === 4) {
+          // Fuel Can (chars.png Bottom-Left: 0, h/2, w/2, h/2)
+          drawSpriteQuad(ASSETS.chars, 0, 1, cx + 3, cy + 3, game.cellW - 6, game.cellH - 6, '#EF4444');
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // Helper to slice 2x2 sprite
+  function drawSpriteQuad(asset, qx, qy, dx, dy, dw, dh, fallbackColor = '#FACC15') {
+    if (asset.ready && asset.canvas) {
+      const sw = asset.canvas.width / 2;
+      const sh = asset.canvas.height / 2;
+      const sx = qx * sw;
+      const sy = qy * sh;
+      ctx.drawImage(asset.canvas, sx, sy, sw, sh, dx, dy, dw, dh);
+    } else {
+      // Fallback rendering
+      ctx.fillStyle = fallbackColor;
+      ctx.beginPath();
+      ctx.arc(dx + dw / 2, dy + dh / 2, dw / 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawPlayer() {
+    ctx.save();
+    const p = game.player;
+    const px = p.x;
+    const py = p.y + Math.sin(p.bob) * 2;
+
+    const pw = game.cellW * 1.25;
+    const ph = game.cellH * 1.25;
+
+    ctx.translate(px, py);
+
+    // Direction flip
+    if (p.facing < 0) {
+      ctx.scale(-1, 1);
+    }
+
+    // Glow aura in FEVER mode
+    if (game.isFever) {
+      ctx.shadowColor = '#FACC15';
+      ctx.shadowBlur = 18;
+    } else if (game.wideBladeTimer > 0) {
+      ctx.shadowColor = '#38BDF8';
+      ctx.shadowBlur = 14;
+    }
+
+    // Draw Plow Vehicle (chars.png Top-Left: 0, 0, w/2, h/2)
+    drawSpriteQuad(ASSETS.chars, 0, 0, -pw / 2, -ph / 2, pw, ph, '#FACC15');
+
+    // Wide Blade Attachment Visual
+    if (game.isFever || game.wideBladeTimer > 0) {
+      ctx.strokeStyle = game.isFever ? '#FACC15' : '#38BDF8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(pw * 0.45, -ph * 0.7);
+      ctx.lineTo(pw * 0.55, 0);
+      ctx.lineTo(pw * 0.45, ph * 0.7);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const pt of game.particles) {
+      ctx.save();
+      ctx.globalAlpha = pt.alpha;
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawPopups() {
+    for (const pop of game.popups) {
+      ctx.save();
+      ctx.globalAlpha = pop.alpha;
+      ctx.font = `900 ${pop.size}px 'Arial Rounded MT Bold', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#0F172A';
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+  }
+
+  // --- TOP HUD & RIBBONS ---
+  function drawHUD() {
+    ctx.save();
+
+    // Top Title Ribbon Banner
+    const ribbonY = 16;
+    const ribbonH = 46;
+
+    // Outer Ribbon Blue Fill
+    ctx.fillStyle = '#38BDF8';
+    ctx.beginPath();
+    ctx.roundRect(10, ribbonY, CANVAS_W - 20, ribbonH, 12);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0284C7';
+    ctx.stroke();
+
+    // Inner Navy Panel
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.roundRect(14, ribbonY + 4, CANVAS_W - 28, ribbonH - 8, 8);
+    ctx.fill();
+
+    // Star Stage Badge (Left)
+    const starX = 36;
+    const starY = ribbonY + ribbonH / 2;
+    ctx.fillStyle = '#FBBF24';
+    ctx.beginPath();
+    ctx.arc(starX, starY, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillStyle = '#78350F';
+    ctx.textAlign = 'center';
+    ctx.fillText('STAGE', starX, starY - 4);
+    ctx.font = '900 15px sans-serif';
+    ctx.fillText(`${game.stageIndex + 1}`, starX, starY + 10);
+
+    // Cleared Progress Bar (Center-Left)
+    const progX = 64;
+    const progY = ribbonY + 12;
+    const progW = 105;
+    const progH = 22;
+
+    ctx.font = '900 10px sans-serif';
+    ctx.fillStyle = '#BAE6FD';
+    ctx.textAlign = 'left';
+    ctx.fillText(`CLEARED  ${game.clearedPct}%`, progX, progY + 7);
+
+    // Progress bar track
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(progX, progY + 11, progW, 8, 4);
+    ctx.fill();
+
+    // Progress bar fill
+    const fillW = Math.max(0, Math.min(progW, (game.clearedPct / game.targetPct) * progW));
+    if (fillW > 0) {
+      const grad = ctx.createLinearGradient(progX, 0, progX + fillW, 0);
+      grad.addColorStop(0, '#FACC15');
+      grad.addColorStop(1, '#FB923C');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(progX, progY + 11, fillW, 8, 4);
+      ctx.fill();
+    }
+
+    // Target marker line
+    ctx.fillStyle = '#EF4444';
+    ctx.fillRect(progX + progW - 2, progY + 9, 3, 12);
+
+    // Fuel Meter (Center-Right)
+    const fuelX = 180;
+    const fuelY = ribbonY + 12;
+    ctx.font = '900 10px sans-serif';
+    ctx.fillStyle = '#FCA5A5';
+    ctx.textAlign = 'left';
+    ctx.fillText(`⛽ FUEL ${Math.max(0, Math.floor(game.fuel))}%`, fuelX, fuelY + 7);
+
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(fuelX, fuelY + 11, 75, 8, 4);
+    ctx.fill();
+
+    const fuelFillW = Math.max(0, Math.min(75, (game.fuel / 100) * 75));
+    if (fuelFillW > 0) {
+      ctx.fillStyle = game.fuel > 25 ? '#EF4444' : '#DC2626';
+      ctx.beginPath();
+      ctx.roundRect(fuelX, fuelY + 11, fuelFillW, 8, 4);
+      ctx.fill();
+    }
+
+    // Time Clock (Right)
+    const timeX = 264;
+    const timeY = ribbonY + 12;
+    ctx.font = '900 10px sans-serif';
+    ctx.fillStyle = '#FDE047';
+    ctx.textAlign = 'left';
+    ctx.fillText('⏱ TIME', timeX, timeY + 7);
+    ctx.font = '900 13px monospace';
+    ctx.fillStyle = game.timeLeft < 10 ? '#EF4444' : '#FFFFFF';
+    ctx.fillText(`${Math.max(0, game.timeLeft).toFixed(1)}s`, timeX, timeY + 20);
+
+    // FEVER Rainbow Gauge (Wings + Pill Bar)
+    const feverY = 74;
+    const feverBarW = 190;
+    const feverBarH = 14;
+    const feverBarX = (CANVAS_W - feverBarW) / 2;
+
+    // Wing Left
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#BAE6FD';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(feverBarX - 12, feverY + 7, 14, 7, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Wing Right
+    ctx.beginPath();
+    ctx.ellipse(feverBarX + feverBarW + 12, feverY + 7, 14, 7, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rainbow Fever Track
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(feverBarX, feverY, feverBarW, feverBarH, 7);
+    ctx.fill();
+    ctx.strokeStyle = '#64748B';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Fever Fill (Rainbow gradient)
+    const fFill = Math.max(0, Math.min(feverBarW, (game.feverMeter / 100) * feverBarW));
+    if (fFill > 0) {
+      const rainbow = ctx.createLinearGradient(feverBarX, 0, feverBarX + feverBarW, 0);
+      rainbow.addColorStop(0.0, '#EC4899');
+      rainbow.addColorStop(0.25, '#8B5CF6');
+      rainbow.addColorStop(0.5, '#3B82F6');
+      rainbow.addColorStop(0.75, '#10B981');
+      rainbow.addColorStop(1.0, '#FACC15');
+      ctx.fillStyle = rainbow;
+      ctx.beginPath();
+      ctx.roundRect(feverBarX + 1, feverY + 1, fFill - 2, feverBarH - 2, 6);
+      ctx.fill();
+    }
+
+    // FEVER Text Over Bar
+    ctx.font = '900 11px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 3;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const feverLabel = game.isFever ? '⚡ FEVER SPEED x3! ⚡' : '✨ FEVER!! ✨';
+    ctx.strokeText(feverLabel, CANVAS_W / 2, feverY + 7);
+    ctx.fillText(feverLabel, CANVAS_W / 2, feverY + 7);
+
+    // Combo streak banner display
+    if (game.comboDisplayTimer > 0) {
+      ctx.font = '900 18px sans-serif';
+      ctx.fillStyle = '#FACC15';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 4;
+      ctx.strokeText(game.lastComboText, CANVAS_W / 2, GRID_AREA.y - 12);
+      ctx.fillText(game.lastComboText, CANVAS_W / 2, GRID_AREA.y - 12);
+    }
+
+    ctx.restore();
+  }
+
+  // --- BOTTOM CONTROLS & BOOSTER DOCK ---
+  const BUTTONS = [
+    { id: 'pause', label: 'PAUSE', x: 26, y: 554, r: 24, uiCol: 3, key: 'P' },
+    { id: 'wide', label: 'WIDE', x: 92, y: 546, r: 32, uiCol: 0, key: '1', countKey: 'wide' },
+    { id: 'salt', label: 'SALT', x: 172, y: 546, r: 32, uiCol: 1, key: '2', countKey: 'salt' },
+    { id: 'fuel', label: 'FUEL', x: 252, y: 546, r: 32, uiCol: 2, key: '3', countKey: 'fuel' },
+    { id: 'shop', label: 'SHOP', x: 324, y: 554, r: 24, uiCol: 4, key: 'S' }
+  ];
+
+  function drawBottomControls() {
+    ctx.save();
+
+    // Dark Navy Base Container
+    const panelY = 514;
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.roundRect(10, panelY, CANVAS_W - 20, 118, [18, 18, 0, 0]);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#38BDF8';
+    ctx.stroke();
+
+    // Render 5 Buttons using ui.png slice or custom high-contrast fallback
+    for (const btn of BUTTONS) {
+      const bx = btn.x;
+      const by = btn.y;
+      const br = btn.r;
+
+      // Draw Slice from ui.png (5 columns: 0=wide, 1=salt, 2=fuel, 3=pause, 4=shop)
+      if (ASSETS.ui.ready && ASSETS.ui.canvas) {
+        const colW = ASSETS.ui.canvas.width / 5;
+        const colH = ASSETS.ui.canvas.height;
+        const sx = btn.uiCol * colW;
+        ctx.drawImage(ASSETS.ui.canvas, sx, 0, colW, colH, bx - br, by - br, br * 2, br * 2);
+      } else {
+        // Fallback circle
+        ctx.fillStyle = btn.id === 'wide' ? '#0284C7' : btn.id === 'salt' ? '#16A34A' : btn.id === 'fuel' ? '#DC2626' : '#6366F1';
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.font = '900 10px sans-serif';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, bx, by);
+      }
+
+      // Badge for Boosters (wide, salt, fuel)
+      if (btn.countKey) {
+        const count = game.inventory[btn.countKey];
+        const badgeX = bx + br * 0.7;
+        const badgeY = by - br * 0.7;
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.arc(badgeX, badgeY, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${count}`, badgeX, badgeY);
+
+        // Active timer indicator ring if active
+        let activeLeft = 0;
+        let totalActive = 1;
+        if (btn.id === 'wide' && game.wideBladeTimer > 0) {
+          activeLeft = game.wideBladeTimer;
+          totalActive = 8.0;
+        } else if (btn.id === 'fuel' && game.speedBonusTimer > 0) {
+          activeLeft = game.speedBonusTimer;
+          totalActive = 6.0;
+        }
+        if (activeLeft > 0) {
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(bx, by, br + 3, -Math.PI / 2, -Math.PI / 2 + (activeLeft / totalActive) * Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Direction arrow tips on bottom footer
+    ctx.fillStyle = '#64748B';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('◀ ▲ ▼ ▶ スワイプまたは矢印キーで走行', CANVAS_W / 2, 626);
+
+    ctx.restore();
+  }
+
+  // --- MODAL DIALOGS & OVERLAYS ---
+  function drawModalBackdrop() {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+
+  function drawTitleScreen() {
+    drawModalBackdrop();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Title Logo
+    ctx.font = '900 25px sans-serif';
+    ctx.fillStyle = '#38BDF8';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 6;
+    ctx.strokeText('ゴゴゴ！除雪ダッシュ', CANVAS_W / 2, 170);
+    ctx.fillText('ゴゴゴ！除雪ダッシュ', CANVAS_W / 2, 170);
+
+    ctx.font = '900 36px sans-serif';
+    ctx.fillStyle = '#FACC15';
+    ctx.strokeText('2027', CANVAS_W / 2, 215);
+    ctx.fillText('2027', CANVAS_W / 2, 215);
+
+    // Mascot Center Showcase
+    const mascotSize = 120;
+    drawSpriteQuad(ASSETS.chars, 0, 0, (CANVAS_W - mascotSize) / 2, 240, mascotSize, mascotSize, '#FACC15');
+
+    // High score & Coins
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillStyle = '#BAE6FD';
+    ctx.fillText(`👑 HIGH SCORE: ${highScore}`, CANVAS_W / 2, 395);
+    ctx.fillText(`💰 COINS: ${game.coins}`, CANVAS_W / 2, 420);
+
+    // Big Play Button
+    const btnW = 200;
+    const btnH = 52;
+    const btnX = (CANVAS_W - btnW) / 2;
+    const btnY = 460;
+    const grad = ctx.createLinearGradient(0, btnY, 0, btnY + btnH);
+    grad.addColorStop(0, '#38BDF8');
+    grad.addColorStop(1, '#0284C7');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 26);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('雪かきスタート！', CANVAS_W / 2, btnY + 32);
+
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('画面タップまたはスワイプで発進', CANVAS_W / 2, 545);
+
+    ctx.restore();
+  }
+
+  function drawStageClearScreen() {
+    drawModalBackdrop();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Banner
+    ctx.font = '900 28px sans-serif';
+    ctx.fillStyle = '#FACC15';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 6;
+    ctx.strokeText('STAGE CLEAR!!', CANVAS_W / 2, 140);
+    ctx.fillText('STAGE CLEAR!!', CANVAS_W / 2, 140);
+
+    // Trophy Asset (chars.png Bottom-Right: w/2, h/2, w/2, h/2)
+    const trophySize = 130;
+    drawSpriteQuad(ASSETS.chars, 1, 1, (CANVAS_W - trophySize) / 2, 165, trophySize, trophySize, '#FBBF24');
+
+    // Stats Card
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(40, 310, CANVAS_W - 80, 140, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillStyle = '#BAE6FD';
+    ctx.fillText(`除雪完了率: ${game.clearedPct}%`, CANVAS_W / 2, 345);
+    ctx.fillText(`残り時間ボーナス: +${Math.floor(game.timeLeft) * 20}`, CANVAS_W / 2, 375);
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText(`TOTAL SCORE: ${game.score}`, CANVAS_W / 2, 410);
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillStyle = '#34D399';
+    ctx.fillText(`+50 COINS GET!`, CANVAS_W / 2, 435);
+
+    // Next Stage Button
+    const btnW = 200;
+    const btnH = 50;
+    const btnX = (CANVAS_W - btnW) / 2;
+    const btnY = 475;
+    ctx.fillStyle = '#22C55E';
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 25);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('次のステージへ ▶', CANVAS_W / 2, btnY + 31);
+
+    ctx.restore();
+  }
+
+  function drawGameOverScreen() {
+    drawModalBackdrop();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    ctx.font = '900 30px sans-serif';
+    ctx.fillStyle = '#EF4444';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 6;
+    ctx.strokeText('GAME OVER', CANVAS_W / 2, 170);
+    ctx.fillText('GAME OVER', CANVAS_W / 2, 170);
+
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillStyle = '#E2E8F0';
+    const reason = game.fuel <= 0 ? '燃料切れで立ち往生！' : 'タイムアップ！大雪に埋もれました';
+    ctx.fillText(reason, CANVAS_W / 2, 215);
+
+    // Stats
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(40, 250, CANVAS_W - 80, 130, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#64748B';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillStyle = '#BAE6FD';
+    ctx.fillText(`到達ステージ: ${game.stageIndex + 1}`, CANVAS_W / 2, 290);
+    ctx.fillText(`最終除雪率: ${game.clearedPct}% / ${game.targetPct}%`, CANVAS_W / 2, 320);
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText(`SCORE: ${game.score}`, CANVAS_W / 2, 355);
+
+    // Retry Button
+    const btnW = 200;
+    const btnH = 50;
+    const btnX = (CANVAS_W - btnW) / 2;
+    const btnY = 420;
+    ctx.fillStyle = '#38BDF8';
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 25);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('もう一度挑戦 ↺', CANVAS_W / 2, btnY + 31);
+
+    ctx.restore();
+  }
+
+  function drawShopModal() {
+    drawModalBackdrop();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    ctx.font = '900 24px sans-serif';
+    ctx.fillStyle = '#FBBF24';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 5;
+    ctx.strokeText('除雪ブースターSHOP', CANVAS_W / 2, 130);
+    ctx.fillText('除雪ブースターSHOP', CANVAS_W / 2, 130);
+
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText(`所持コイン: 💰 ${game.coins}`, CANVAS_W / 2, 160);
+
+    const items = [
+      { id: 'wide', name: 'ワイドブレード (8秒)', price: 80, color: '#38BDF8', y: 190 },
+      { id: 'salt', name: '融雪剤ボム (3x3)', price: 100, color: '#4ADE80', y: 270 },
+      { id: 'fuel', name: '満タン給油+ダッシュ', price: 90, color: '#EF4444', y: 350 }
+    ];
+
+    for (const it of items) {
+      ctx.fillStyle = '#1E293B';
+      ctx.beginPath();
+      ctx.roundRect(30, it.y, CANVAS_W - 60, 68, 12);
+      ctx.fill();
+      ctx.strokeStyle = it.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.font = '900 14px sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(it.name, 45, it.y + 28);
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(`所持数: ${game.inventory[it.id]} 個`, 45, it.y + 50);
+
+      // Buy button
+      const buyX = CANVAS_W - 120;
+      const buyY = it.y + 16;
+      ctx.fillStyle = game.coins >= it.price ? it.color : '#64748B';
+      ctx.beginPath();
+      ctx.roundRect(buyX, buyY, 78, 36, 18);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = '900 12px sans-serif';
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(`💰 ${it.price}`, buyX + 39, buyY + 22);
+    }
+
+    // Close Button
+    const btnW = 160;
+    const btnH = 44;
+    const btnX = (CANVAS_W - btnW) / 2;
+    const btnY = 460;
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.font = '900 16px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('とじる', CANVAS_W / 2, btnY + 28);
+
+    ctx.restore();
+  }
+
+  function drawPauseModal() {
+    drawModalBackdrop();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    ctx.font = '900 28px sans-serif';
+    ctx.fillStyle = '#38BDF8';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 5;
+    ctx.strokeText('PAUSED', CANVAS_W / 2, 230);
+    ctx.fillText('PAUSED', CANVAS_W / 2, 230);
+
+    const btnW = 180;
+    const btnH = 48;
+    const btnX = (CANVAS_W - btnW) / 2;
+    const btnY = 300;
+    ctx.fillStyle = '#22C55E';
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.font = '900 18px sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('ゲーム再開 ▶', CANVAS_W / 2, btnY + 30);
+
+    ctx.restore();
+  }
+
+  // --- RENDER MASTER DISPATCH ---
+  function render() {
+    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.save();
+    if (game.screenShake > 0) {
+      const shakeX = (Math.random() - 0.5) * game.screenShake;
+      const shakeY = (Math.random() - 0.5) * game.screenShake;
+      ctx.translate(shakeX, shakeY);
+    }
+
+    drawBackground();
+    drawGridBoard();
+    drawParticles();
+    drawPlayer();
+    drawPopups();
+    drawHUD();
+    drawBottomControls();
+
+    ctx.restore();
+
+    // Modals
+    if (game.state === STATE.TITLE) drawTitleScreen();
+    else if (game.state === STATE.STAGE_CLEAR) drawStageClearScreen();
+    else if (game.state === STATE.GAME_OVER) drawGameOverScreen();
+    else if (game.state === STATE.SHOP) drawShopModal();
+    else if (game.state === STATE.PAUSED) drawPauseModal();
+  }
+
+  // --- GAME LOOP ---
+  function gameLoop(time) {
+    const dt = Math.min((time - lastTime) / 1000, 0.05);
+    lastTime = time;
+
+    update(dt);
+    render();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  // --- CONTROLS & TOUCH / POINTER HANDLERS ---
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let isSwiping = false;
+
+  function getCanvasCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = CANVAS_W / rect.width;
+    const scaleY = CANVAS_H / rect.height;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY
+    };
+  }
+
+  function handleStartInput() {
+    audio.init();
+    if (game.state === STATE.TITLE) {
+      game.state = STATE.PLAYING;
+      initStage(0);
+    } else if (game.state === STATE.STAGE_CLEAR) {
+      initStage(game.stageIndex + 1);
+      game.state = STATE.PLAYING;
+    } else if (game.state === STATE.GAME_OVER) {
+      game.score = 0;
+      initStage(0);
+      game.state = STATE.PLAYING;
+    } else if (game.state === STATE.PAUSED) {
+      game.state = STATE.PLAYING;
+    }
+  }
+
+  function handlePointerDown(e) {
+    e.preventDefault();
+    audio.init();
+    const pos = getCanvasCoords(e.clientX, e.clientY);
+    touchStartX = pos.x;
+    touchStartY = pos.y;
+    isSwiping = true;
+
+    // Handle Title / Game Over / Clear clicks
+    if (game.state === STATE.TITLE) {
+      const btnY = 460;
+      if (pos.y >= btnY && pos.y <= btnY + 60) {
+        handleStartInput();
+        return;
+      }
+      handleStartInput();
+      return;
+    }
+    if (game.state === STATE.STAGE_CLEAR) {
+      const btnY = 475;
+      if (pos.y >= btnY && pos.y <= btnY + 60) {
+        handleStartInput();
+        return;
+      }
+    }
+    if (game.state === STATE.GAME_OVER) {
+      const btnY = 420;
+      if (pos.y >= btnY && pos.y <= btnY + 60) {
+        handleStartInput();
+        return;
+      }
+    }
+    if (game.state === STATE.PAUSED) {
+      const btnY = 300;
+      if (pos.y >= btnY && pos.y <= btnY + 60) {
+        game.state = STATE.PLAYING;
+        return;
+      }
+    }
+    if (game.state === STATE.SHOP) {
+      // Close button
+      if (pos.y >= 460 && pos.y <= 510) {
+        game.state = STATE.PLAYING;
+        return;
+      }
+      // Buy items
+      const items = [
+        { id: 'wide', price: 80, y: 190 },
+        { id: 'salt', price: 100, y: 270 },
+        { id: 'fuel', price: 90, y: 350 }
+      ];
+      for (const it of items) {
+        if (pos.y >= it.y && pos.y <= it.y + 68) {
+          if (game.coins >= it.price) {
+            game.coins -= it.price;
+            game.inventory[it.id]++;
+            localStorage.setItem('snowplow_coins', game.coins.toString());
+            audio.booster();
+            addPopup(CANVAS_W / 2, it.y + 30, 'PURCHASED!', '#FACC15');
+          }
+          return;
+        }
+      }
+      return;
+    }
+
+    // Bottom Buttons Click Check
+    if (pos.y >= 520) {
+      for (const btn of BUTTONS) {
+        const dx = pos.x - btn.x;
+        const dy = pos.y - btn.y;
+        if (dx * dx + dy * dy <= (btn.r + 6) ** 2) {
+          if (btn.id === 'pause') {
+            game.state = (game.state === STATE.PAUSED) ? STATE.PLAYING : STATE.PAUSED;
+            audio.booster();
+          } else if (btn.id === 'shop') {
+            game.state = STATE.SHOP;
+            audio.booster();
+          } else {
+            useBooster(btn.id);
+          }
+          isSwiping = false;
+          return;
+        }
+      }
+    }
+  }
+
+  function handlePointerMove(e) {
+    if (!isSwiping || game.state !== STATE.PLAYING) return;
+    const pos = getCanvasCoords(e.clientX, e.clientY);
+    const dx = pos.x - touchStartX;
+    const dy = pos.y - touchStartY;
+    const threshold = 18;
+
+    if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
+      if (Math.abs(dx) > Math.abs(dy)) {
+        game.inputDir = { x: dx > 0 ? 1 : -1, y: 0 };
+      } else {
+        game.inputDir = { x: 0, y: dy > 0 ? 1 : -1 };
+      }
+      touchStartX = pos.x;
+      touchStartY = pos.y;
+    }
+  }
+
+  function handlePointerUp() {
+    isSwiping = false;
+    game.inputDir = null;
+  }
+
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  canvas.addEventListener('pointermove', handlePointerMove);
+  window.addEventListener('pointerup', handlePointerUp);
+  window.addEventListener('pointercancel', handlePointerUp);
+
+  // Keyboard controls
+  window.addEventListener('keydown', (e) => {
+    audio.init();
+    if (e.repeat) return;
+    const key = e.key.toLowerCase();
+
+    if (game.state === STATE.TITLE || game.state === STATE.STAGE_CLEAR || game.state === STATE.GAME_OVER) {
+      if (key === ' ' || key === 'enter') {
+        handleStartInput();
+        return;
+      }
+    }
+
+    if (key === 'arrowup' || key === 'w') {
+      game.inputDir = { x: 0, y: -1 };
+    } else if (key === 'arrowdown' || key === 's') {
+      game.inputDir = { x: 0, y: 1 };
+    } else if (key === 'arrowleft' || key === 'a') {
+      game.inputDir = { x: -1, y: 0 };
+    } else if (key === 'arrowright' || key === 'd') {
+      game.inputDir = { x: 1, y: 0 };
+    } else if (key === '1') {
+      useBooster('wide');
+    } else if (key === '2') {
+      useBooster('salt');
+    } else if (key === '3') {
+      useBooster('fuel');
+    } else if (key === 'p') {
+      game.state = (game.state === STATE.PAUSED) ? STATE.PLAYING : STATE.PAUSED;
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const key = e.key.toLowerCase();
+    if (['arrowup', 'w', 'arrowdown', 's', 'arrowleft', 'a', 'arrowright', 'd'].includes(key)) {
+      game.inputDir = null;
+    }
+  });
+
+  // Init game state and run loop
+  initStage(0);
+  game.state = STATE.TITLE;
+  requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
